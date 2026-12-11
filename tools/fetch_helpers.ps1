@@ -28,8 +28,16 @@ $root = Split-Path -Parent $PSScriptRoot
 $out = Join-Path $root 'build\helpers\windows'
 $work = Join-Path $root 'build\helpers\src'
 New-Item -ItemType Directory -Force $out, $work | Out-Null
-# Expand-Archive breaks in Windows PowerShell when PowerShell 7's modules are on the path (GitHub's runners)
+# Expand-Archive and Get-FileHash break in Windows PowerShell when PowerShell 7's modules are on the
+# path (GitHub's runners), so zips and hashes go through .NET directly
 Add-Type -AssemblyName System.IO.Compression.FileSystem
+
+function Assert-Sha256($path, $want) {
+  $sha = [Security.Cryptography.SHA256]::Create()
+  $stream = [IO.File]::OpenRead($path)
+  try { $hash = -join ($sha.ComputeHash($stream) | ForEach-Object { $_.ToString('x2') }) } finally { $stream.Dispose() }
+  if ($hash -ne $want) { throw "$(Split-Path -Leaf $path) checksum mismatch" }
+}
 
 function Get-Zip($url, $name) {
   $zip = Join-Path $work "$name.zip"
@@ -54,14 +62,14 @@ Get-ChildItem $exe.DirectoryName -Filter '*.dll' | Copy-Item -Destination $out -
 
 # Xray's system-wide tunnel (TUN) on Windows needs Wintun next to xray.exe.
 $dir = Get-Zip 'https://www.wintun.net/builds/wintun-0.14.1.zip' 'wintun'
-if ((Get-FileHash (Join-Path $work 'wintun.zip') -Algorithm SHA256).Hash -ne $WintunSha256) { throw 'wintun.zip checksum mismatch' }
+Assert-Sha256 (Join-Path $work 'wintun.zip') $WintunSha256
 $wintunArch = if ($arm) { 'arm64' } else { 'amd64' }
 Copy-Item (Join-Path $dir "wintun\bin\$wintunArch\wintun.dll") $out -Force
 
 # openair-divert (Unblock's packet-level half) talks to the WinDivert driver. The driver and DLL
 # ship next to it; the header and import library stay in src for the build.
 $dir = Get-Zip "https://github.com/basil00/WinDivert/releases/download/v$WinDivertVersion/WinDivert-$WinDivertVersion-A.zip" 'windivert'
-if ((Get-FileHash (Join-Path $work 'windivert.zip') -Algorithm SHA256).Hash -ne $WinDivertSha256) { throw 'WinDivert zip checksum mismatch' }
+Assert-Sha256 (Join-Path $work 'windivert.zip') $WinDivertSha256
 $wd = Join-Path $dir "WinDivert-$WinDivertVersion-A"
 Copy-Item (Join-Path $wd 'x64\WinDivert.dll'), (Join-Path $wd 'x64\WinDivert64.sys') $out -Force
 
