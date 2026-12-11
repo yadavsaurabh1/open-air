@@ -598,13 +598,20 @@ class Engine {
       'warp',
     );
     final x = Runner('warp', _bin('xray'), ['run', '-c', cfg]);
+    // Xray ties its WireGuard socket to the real interface only once the TUN is up; dial earlier
+    // and the handshake loops back into the TUN for good
+    final ready = tun
+        ? x.lines
+            .any((l) => l.contains('core: Xray') && l.contains(' started'))
+            .timeout(const Duration(seconds: 15), onTimeout: () => false)
+        : Future.value(true);
     await x.start();
     _xray = x;
-    if (!await waitForPort(port)) return null;
+    if (!await waitForPort(port) || !await ready) return null;
     try {
       return await trace(port, timeout: const Duration(seconds: 6));
     } catch (e) {
-      Log.add('warp', '$ep: no connection');
+      Log.add('warp', '$ep: no connection ($e)');
       return null;
     }
   }
@@ -660,6 +667,8 @@ class Engine {
       return;
     }
     final exit = warpDouble ? exitAccount : null;
+    // browsers on the system proxy would dial WARP before the TUN is ready
+    await _setSystemProxy(null, settings.unblock.bypass);
     final r = await _tryEndpoint(ep, settings.warp.port, exit: exit, tun: true);
     if (r != null) {
       warpTun = true;
