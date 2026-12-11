@@ -146,16 +146,18 @@ class WindowsHost extends EngineHost {
 
   /// Run schtasks as administrator; Windows shows its permission prompt.
   Future<void> _asAdmin(List<String> args) async {
-    final list = args.map((a) => "'${a.replaceAll("'", "''")}'").join(',');
+    // Start-Process joins its arguments with bare spaces, so quote each one ourselves.
+    final line = args.map((a) => '"$a"').join(' ').replaceAll("'", "''");
     final r = await Process.run('powershell', [
       '-NoProfile',
       '-Command',
-      '\$p = Start-Process schtasks -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ArgumentList $list; '
+      "\$p = Start-Process schtasks -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ArgumentList '$line'; "
           'exit \$p.ExitCode',
     ]);
     if (r.exitCode != 0) {
       final err = '${r.stderr}'.trim();
-      throw EngineError(err.contains('cancel') ? 'Cancelled' : 'Setup failed ($err)');
+      if (err.contains('cancel')) throw EngineError('Cancelled');
+      throw EngineError(err.isEmpty ? 'Setup failed (schtasks exit code ${r.exitCode})' : 'Setup failed ($err)');
     }
   }
 

@@ -30,7 +30,7 @@ The app is the face. The real work happens in a small engine that the app talks 
 | Platform | Engine | "Whole device" means |
 | --- | --- | --- |
 | macOS | A root LaunchDaemon (`app.openair.engine`). It asks for your admin password once. | System proxy and DNS on every network service |
-| Windows | A child process of the app | The WinINet system proxy, per user |
+| Windows | A scheduled task that runs as administrator at logon. It asks for permission once. | The WinINet system proxy, per user |
 | Linux | A child process of the app | GNOME proxy settings and systemd-resolved |
 | Android | A background isolate in the app | A VPN that hands all traffic to the engine through hev-socks5-tunnel |
 
