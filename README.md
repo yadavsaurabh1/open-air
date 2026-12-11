@@ -1,53 +1,64 @@
 # OpenAir
 
-OpenAir gets you past network filters that block sites by name or by address. It runs on macOS, Windows, Linux and Android, sits in the menu bar or tray, and keeps running in the background after you close the window.
+Some networks decide which parts of the internet you're allowed to see. Campus Wi-Fi is the usual offender. Reddit won't load, Discord hangs, and half your search results end in a reset page. OpenAir is the thing I built so I could stop thinking about that.
 
-It has two features. You can turn each one, and each part of Unblock, on or off on its own:
+It runs on macOS, Windows, Linux and Android. Turn it on, close the window, and get on with your day. It keeps working from the menu bar or the tray.
 
-- **Unblock**
-  - **Split proxy.** A local SOCKS proxy ([ByeDPI](https://github.com/hufrea/byedpi)) splits and disguises the first packets of each connection, so the filter can't read the site name.
-  - **DNS fix.** Looks up names over encrypted DNS, so the network's resolver can't lie about addresses. If a site's usual address is blocked, it can swap in another one that works.
-- **WARP.** A WireGuard tunnel to Cloudflare's free WARP network, carried by [Xray](https://github.com/XTLS/Xray-core). Use it for sites the filter blocks by address. It includes:
-  - a scanner that finds WARP servers the network still lets through
-  - disguise packets that hide the WireGuard handshake
-  - WARP in WARP, which chains two accounts so you get a second exit address
+## Two switches
 
-You can apply either feature to the whole device or only to apps you point at its proxy port.
+Most of the time you only need the first one.
 
-## How it runs
+**Unblock** is the quick fix, and it's fast because your traffic still goes straight to the site. It does two things, and you can turn each one off on its own.
 
-| Platform | Engine | Whole device means |
+- A local proxy built on [ByeDPI](https://github.com/hufrea/byedpi) chops up and disguises the first packets of every connection. The filter looks for site names in those packets and never gets a clean read.
+- A DNS fix looks names up over encrypted DNS, so the network's resolver can't hand you fake addresses. Some filters block a site's address outright. When that happens, OpenAir quietly swaps in another address for the same site that still gets through.
+
+Steam, Epic, Riot, Roblox and most of the web come back with just this.
+
+**WARP** is for whatever Unblock can't reach. It's a WireGuard tunnel to Cloudflare's free WARP network, carried by [Xray](https://github.com/XTLS/Xray-core). The network sees a single encrypted stream and nothing else. It's a little slower, because everything takes a detour through Cloudflare. For when the network fights back, it also has:
+
+- a scanner that hunts for WARP servers the network hasn't blocked yet
+- disguise packets that hide the WireGuard handshake
+- WARP in WARP, which chains two accounts for a second exit address
+
+Both switches can cover the whole device, or only the apps you point at OpenAir's proxy port.
+
+## Under the hood
+
+The app is the face. The real work happens in a small engine that the app talks to over a token-protected HTTP API on `127.0.0.1:47853`. Where that engine lives depends on the platform.
+
+| Platform | Engine | "Whole device" means |
 | --- | --- | --- |
-| macOS | A root LaunchDaemon (`app.openair.engine`), installed once with your admin password | System proxy and DNS on every network service |
-| Windows | A child process of the app | WinINet system proxy (per user) |
+| macOS | A root LaunchDaemon (`app.openair.engine`). It asks for your admin password once. | System proxy and DNS on every network service |
+| Windows | A child process of the app | The WinINet system proxy, per user |
 | Linux | A child process of the app | GNOME proxy settings and systemd-resolved |
-| Android | A background isolate in the app | A VPN that hands all traffic to the engine (hev-socks5-tunnel) |
+| Android | A background isolate in the app | A VPN that hands all traffic to the engine through hev-socks5-tunnel |
 
-The UI talks to the engine over a token-protected HTTP API on `127.0.0.1:47853`.
+On Android there are Quick Settings tiles for both switches, so you don't even have to open the app.
 
-## Building
+## Building it yourself
 
-You need Flutter 3.50 or newer, plus git, curl, make and a C compiler. Android also needs the NDK that Flutter asks for.
+You need Flutter 3.50 or newer, plus git, curl, make and a C compiler. Android also wants whichever NDK Flutter asks for.
 
 ```sh
 flutter build macos      # or windows, linux, apk
 ```
 
-OpenAir runs three helper programs, which are not checked in: `ciadpi` (ByeDPI), `xray`, and on Android `hev-socks5-tunnel`. The first build of each platform fetches them through `tools/fetch_helpers.sh` (or `tools/fetch_helpers.ps1` on Windows) and keeps them in `build/helpers/<platform>/` or `android/app/src/main/jniLibs/`. Later builds reuse them. Delete that folder to fetch new versions.
+OpenAir leans on three helper programs that aren't checked in: `ciadpi` (ByeDPI), `xray`, and on Android `hev-socks5-tunnel`. The first build on each platform fetches them with `tools/fetch_helpers.sh`, or `tools/fetch_helpers.ps1` on Windows. It keeps them in `build/helpers/<platform>/` or `android/app/src/main/jniLibs/` and reuses them after that. Delete the folder if you want fresh versions.
 
-Every build compiles the engine when its code has changed. It then packs everything into the app:
+Each build recompiles the engine when its code changes and packs everything into the app:
 
-- macOS: `OpenAir.app/Contents/Resources/bin`
-- Windows and Linux: `bin/` next to the app
-- Android: the APK's native libraries
+- macOS puts it in `OpenAir.app/Contents/Resources/bin`
+- Windows and Linux put it in `bin/` next to the app
+- Android puts it in the APK's native libraries
 
-A DMG, installer or APK made from that build already contains everything, so the people who install OpenAir never fetch anything.
+So the DMG, installer or APK you hand someone is complete. They never download anything extra.
 
-`tools/make_icons.py` redraws every icon (app icons, tray icons, Android launcher and status icons) from the logo geometry. It needs only Python 3.
+All the icons, from the app icon to the tray and Android status icons, are drawn by `tools/make_icons.py` from the logo's geometry. It only needs Python 3.
 
-### Working on the engine
+### Poking at the engine
 
-The engine is a plain Dart package in `engine/`. To run it on its own:
+The engine is a plain Dart package in `engine/`, and you can run it on its own:
 
 ```sh
 cd engine
@@ -55,22 +66,20 @@ dart run bin/openair_engine.dart serve --port 47900 --token dev \
   --data /tmp/oa --bin ../build/helpers/macos --no-system
 ```
 
-`--no-system` leaves the system proxy and DNS alone.
+`--no-system` keeps your real proxy and DNS settings untouched while you experiment. To point the app at it, set `OPENAIR_ENGINE=http://127.0.0.1:47900` and `OPENAIR_TOKEN=dev`.
 
-To point the app at an engine that is already running, set `OPENAIR_ENGINE=http://127.0.0.1:47900` and `OPENAIR_TOKEN=dev`.
+## When WARP won't register
 
-## WARP accounts on a filtered network
-
-OpenAir registers a WARP account for you. It tries the WARP tunnel first, then a direct connection, then the split proxy. Some networks block registration on every route. If yours does, connect to an unfiltered network once (a phone hotspot works), register, then switch back. The account keeps working on the filtered network. You can also import a WireGuard profile from another WARP app.
+OpenAir makes a WARP account for you. It tries through the WARP tunnel first, then directly, then through the split proxy. Some networks block registration on every one of those routes. If yours does, hop on an unfiltered connection once (a phone hotspot is fine), register, and switch back. The account keeps working on the filtered network. You can also import a WireGuard profile from another WARP app.
 
 ## Privacy
 
-OpenAir collects nothing and sends nothing about you. Apart from the traffic you send through it, it only connects to:
+OpenAir doesn't collect anything about you or send it anywhere. There are no analytics and no accounts of ours. Apart from the traffic you send through it, it only talks to:
 
-- Cloudflare, when WARP registers an account, scans for servers, connects, or checks where it landed
+- Cloudflare, when WARP registers an account, scans for servers, connects, or checks where you landed
 - the encrypted DNS resolvers you pick
 - the sites you test on the Check page
 
 ## Credits and license
 
-OpenAir is licensed under the [GNU General Public License v3.0](LICENSE). It is built on other people's work, which keeps its own licenses. See [CREDITS.md](CREDITS.md), or the About page in the app.
+OpenAir is free software under the [GNU General Public License v3.0](LICENSE). It stands on a lot of other people's work, and each of those projects keeps its own license. [CREDITS.md](CREDITS.md) and the About page in the app list them all.
