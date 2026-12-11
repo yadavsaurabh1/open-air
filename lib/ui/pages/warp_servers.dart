@@ -1,0 +1,146 @@
+import 'package:material_ui/material_ui.dart';
+import 'package:openair_engine/openair_engine.dart';
+
+import '../../core/app_state.dart';
+import '../widgets.dart';
+
+class WarpServersPage extends StatelessWidget {
+  const WarpServersPage({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final a = AppScope.of(context);
+    final w = a.settings.warp;
+    final scanning = a.warp['scanning'] == true;
+    final results = [for (final r in (a.warp['scan'] as List? ?? const [])) Map<String, dynamic>.from(r)];
+    final auto = w.endpoint == 'auto';
+    final hasAccount = a.warp['account'] != null;
+    return PageBody(
+      title: 'Servers',
+      lead:
+          'WARP answers on many Cloudflare addresses and ports. OpenAir first tries the ones known to work, '
+          'then, like Hiddify, scans Cloudflare\'s WARP ranges with real WireGuard handshakes.',
+      children: [
+        Section(
+          title: 'Which server',
+          children: [
+            ChoiceRow<bool>(
+              title: 'Server',
+              value: auto,
+              options: const {true: 'Pick automatically', false: 'Always use one address'},
+              onChanged: (v) =>
+                  a.change((s) => s.warp.endpoint = v ? 'auto' : (a.warp['endpoint'] ?? '8.34.146.239:2408')),
+            ),
+            if (!auto)
+              Row2(
+                title: 'Address',
+                subtitle: 'IP:port of a WARP server.',
+                trailing: Field(
+                  value: w.endpoint,
+                  width: 190,
+                  mono: true,
+                  onDone: (v) => a.change((s) => s.warp.endpoint = v.trim().isEmpty ? 'auto' : v.trim()),
+                ),
+              ),
+            if (auto)
+              SwitchRow(
+                title: 'Scan when the known ones fail',
+                subtitle:
+                    'Try random addresses from Cloudflare\'s WARP ranges if none of the known ones answer '
+                    'or land where you want.',
+                value: w.deepScan,
+                onChanged: (v) => a.change((s) => s.warp.deepScan = v),
+              ),
+          ],
+        ),
+        Section(
+          title: 'Scanning',
+          footer:
+              'Ranges: ${warpRanges.length} Cloudflare blocks, including 8.x addresses that tend to land in India. '
+              'Ports: ${warpPorts.length} known WARP ports. A scan also measures where each answer lands.',
+          children: [
+            Row2(
+              title: 'Addresses per scan',
+              subtitle: 'How many random address and port pairs a deep scan tries.',
+              trailing: Field(
+                value: '${w.scanBudget}',
+                width: 80,
+                numeric: true,
+                onDone: (v) => a.change((s) => s.warp.scanBudget = (int.tryParse(v) ?? 200).clamp(20, 2000)),
+              ),
+            ),
+            Row2(
+              title: 'Ports',
+              subtitle: 'Leave empty for all known WARP ports, or list your own, separated by commas.',
+              below: Field(
+                value: w.ports.join(', '),
+                width: double.infinity,
+                mono: true,
+                hint: 'all',
+                onDone: (v) => a.change(
+                  (s) => s.warp.ports = [
+                    for (final x in v.split(RegExp(r'[,\s]+')))
+                      if (int.tryParse(x) case final n? when n > 0 && n < 65536) n,
+                  ],
+                ),
+              ),
+            ),
+            Row2(
+              title: scanning ? 'Scanning… ${results.length} answered so far' : 'Scan now',
+              subtitle: 'WARP pauses during a scan and comes back after.',
+              trailing: Wrap(
+                spacing: 8,
+                children: scanning
+                    ? [OutlinedButton(onPressed: () => a.run('/warp/scan/stop'), child: const Text('Stop'))]
+                    : [
+                        OutlinedButton(
+                          onPressed: hasAccount ? () => a.run('/warp/scan', {'deep': false}) : null,
+                          child: const Text('Known servers'),
+                        ),
+                        FilledButton(
+                          onPressed: hasAccount ? () => a.run('/warp/scan', {'deep': true}) : null,
+                          child: const Text('Deep scan'),
+                        ),
+                      ],
+              ),
+            ),
+          ],
+        ),
+        if (results.isNotEmpty)
+          Section(
+            title: 'Results',
+            children: [
+              for (final r in results)
+                _Result(
+                  r,
+                  onUse: () => a.change((s) {
+                    s.warp.endpoint = r['endpoint'];
+                    if (r['noise'] != null) s.warp.disguise = r['noise'];
+                  }),
+                ),
+            ],
+          ),
+      ],
+    );
+  }
+}
+
+class _Result extends StatelessWidget {
+  final Map<String, dynamic> r;
+  final VoidCallback onUse;
+  const _Result(this.r, {required this.onUse});
+
+  @override
+  Widget build(BuildContext context) {
+    final colo = r['colo'] as String?;
+    final place = colo == null
+        ? (r['ok'] == false ? 'Answers, but no traffic' : 'Checking…')
+        : '${colos[colo] ?? colo} · ${r['ms']} ms';
+    final disguise = noiseLabels[r['noise']] ?? '${r['noise']}';
+    return Row2(
+      title: place,
+      subtitle: '${r['endpoint']} · $disguise · handshake ${r['handshakeMs']} ms',
+      trailing: TextButton(onPressed: onUse, child: const Text('Use')),
+    );
+  }
+}

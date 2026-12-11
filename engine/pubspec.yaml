@@ -1,0 +1,13 @@
+name: openair_engine
+description: The network side of OpenAir - split proxy, DNS fix, WARP - shared by every platform.
+version: 0.1.0
+publish_to: none
+
+environment:
+  sdk: ^3.14.3
+
+dependencies:
+  cryptography: ^2.7.0
+
+dev_dependencies:
+  lints: ^6.0.0

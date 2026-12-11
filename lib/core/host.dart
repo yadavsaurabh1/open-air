@@ -1,0 +1,329 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:isolate';
+import 'dart:math';
+
+import 'package:flutter/services.dart';
+import 'package:openair_engine/openair_engine.dart';
+import 'package:path_provider/path_provider.dart';
+
+import 'android_net.dart';
+import 'client.dart';
+
+/// Starts or finds the engine and hands back a client for it.
+abstract class EngineHost {
+  /// Ready to use, or null when [setUp] has to run first (macOS: the background service).
+  Future<EngineClient?> connect();
+  Future<void> setUp() async {}
+  Future<void> remove() async {}
+  Future<void> stop() async {}
+  bool get runsInBackground;
+  String get setUpLabel => '';
+
+  static EngineHost forPlatform() {
+    final dev = Platform.environment['OPENAIR_ENGINE'];
+    if (dev != null) return _ExistingHost(Uri.parse(dev), Platform.environment['OPENAIR_TOKEN'] ?? '');
+    if (Platform.isMacOS) return MacHost();
+    if (Platform.isWindows) return WindowsHost();
+    if (Platform.isAndroid) return AndroidHost();
+    return ChildHost();
+  }
+}
+
+String _token() {
+  final r = Random.secure();
+  return List.generate(32, (_) => r.nextInt(16).toRadixString(16)).join();
+}
+
+Uri _local(int port) => Uri.parse('http://127.0.0.1:$port/');
+
+class _ExistingHost extends EngineHost {
+  final Uri base;
+  final String token;
+  _ExistingHost(this.base, this.token);
+
+  @override
+  bool get runsInBackground => true;
+
+  @override
+  Future<EngineClient?> connect() async => EngineClient(base, token);
+}
+
+/// macOS: the engine runs as a root LaunchDaemon (it needs port 53 and networksetup), so it
+/// keeps working when the app is closed. Installed once with an admin password prompt.
+class MacHost extends EngineHost {
+  static const _root = '/Library/Application Support/OpenAir';
+
+  @override
+  bool get runsInBackground => true;
+
+  @override
+  String get setUpLabel => 'Install the background service';
+
+  String get _bundled => '${File(Platform.resolvedExecutable).parent.parent.path}/Resources/bin';
+
+  @override
+  Future<EngineClient?> connect() async {
+    final tokenFile = File('$_root/token');
+    if (!tokenFile.existsSync()) return null;
+    final client = EngineClient(_local(defaultApiPort), tokenFile.readAsStringSync().trim());
+    for (var i = 0; i < 20; i++) {
+      try {
+        final s = await client.get('/state');
+        if (s['version'] != engineVersion) {
+          client.close();
+          return null;
+        }
+        return client;
+      } catch (_) {
+        await Future.delayed(const Duration(milliseconds: 300));
+      }
+    }
+    client.close();
+    return null;
+  }
+
+  Future<void> _asAdmin(String shell) async {
+    final escaped = shell.replaceAll(r'\', r'\\').replaceAll('"', r'\"');
+    final r = await Process.run('osascript', [
+      '-e',
+      'do shell script "$escaped" with prompt "OpenAir needs to install its background service." with administrator privileges',
+    ]);
+    if (r.exitCode != 0) {
+      final err = '${r.stderr}'.trim();
+      throw EngineError(err.contains('-128') ? 'Cancelled' : err);
+    }
+  }
+
+  String _q(String s) => "'${s.replaceAll("'", r"'\''")}'";
+
+  @override
+  Future<void> setUp() => _asAdmin('${_q('$_bundled/openair-engine')} install --from ${_q(_bundled)}');
+
+  @override
+  Future<void> remove() => _asAdmin('${_q('$_root/bin/openair-engine')} uninstall');
+}
+
+/// Windows: the engine runs elevated (the system-wide WARP tunnel and DNS need it) from a scheduled
+/// task that starts at logon with highest privileges. Registering the task asks for admin once; after
+/// that the app starts it without a prompt, and it keeps running when the window is closed.
+class WindowsHost extends EngineHost {
+  static const _task = 'OpenAir Engine';
+
+  @override
+  bool get runsInBackground => true;
+
+  @override
+  String get setUpLabel => 'Set up the background service';
+
+  String get _bin => '${File(Platform.resolvedExecutable).parent.path}\\bin';
+  Future<String> _data() async => '${(await getApplicationSupportDirectory()).path}\\engine';
+
+  @override
+  Future<EngineClient?> connect() async {
+    final tokenFile = File('${await _data()}\\token');
+    if (!tokenFile.existsSync()) return null;
+    final client = EngineClient(_local(defaultApiPort), tokenFile.readAsStringSync().trim());
+    if (await client.alive()) {
+      final s = await client.get('/state');
+      if (s['version'] == engineVersion) return client;
+      try {
+        await client.post('/quit');
+      } catch (_) {}
+      await Future.delayed(const Duration(seconds: 2));
+    }
+    final run = await Process.run('schtasks', ['/Run', '/TN', _task]);
+    if (run.exitCode != 0) {
+      client.close();
+      return null;
+    }
+    for (var i = 0; i < 50; i++) {
+      await Future.delayed(const Duration(milliseconds: 200));
+      if (await client.alive()) return client;
+    }
+    throw EngineError('The background service did not start');
+  }
+
+  /// Run schtasks as administrator; Windows shows its permission prompt.
+  Future<void> _asAdmin(List<String> args) async {
+    final list = args.map((a) => "'${a.replaceAll("'", "''")}'").join(',');
+    final r = await Process.run('powershell', [
+      '-NoProfile',
+      '-Command',
+      '\$p = Start-Process schtasks -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ArgumentList $list; '
+          'exit \$p.ExitCode',
+    ]);
+    if (r.exitCode != 0) {
+      final err = '${r.stderr}'.trim();
+      throw EngineError(err.contains('cancel') ? 'Cancelled' : 'Setup failed ($err)');
+    }
+  }
+
+  String _xml(String s) => s.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+
+  @override
+  Future<void> setUp() async {
+    final data = await _data();
+    await Directory(data).create(recursive: true);
+    final tokenFile = File('$data\\token');
+    if (!tokenFile.existsSync()) tokenFile.writeAsStringSync(_token());
+    final user = _xml('${Platform.environment['USERDOMAIN']}\\${Platform.environment['USERNAME']}');
+    // conhost --headless keeps the engine's console window from showing.
+    final args = _xml(
+      '--headless "$_bin\\openair-engine.exe" serve --data "$data" --bin "$_bin" '
+      '--port $defaultApiPort --token-file "${tokenFile.path}"',
+    );
+    final task =
+        '''<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo><Description>Keeps OpenAir's Unblock and WARP running.</Description></RegistrationInfo>
+  <Triggers><LogonTrigger><Enabled>true</Enabled><UserId>$user</UserId></LogonTrigger></Triggers>
+  <Principals>
+    <Principal id="Author">
+      <UserId>$user</UserId>
+      <LogonType>InteractiveToken</LogonType>
+      <RunLevel>HighestAvailable</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <AllowStartOnDemand>true</AllowStartOnDemand>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Hidden>true</Hidden>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>conhost.exe</Command>
+      <Arguments>$args</Arguments>
+    </Exec>
+  </Actions>
+</Task>
+''';
+    // schtasks reads task files as UTF-16 with a byte order mark.
+    final xml = File('$data\\engine-task.xml');
+    xml.writeAsBytesSync([
+      0xFF,
+      0xFE,
+      for (final c in task.codeUnits) ...[c & 0xFF, c >> 8],
+    ]);
+    await _asAdmin(['/Create', '/TN', _task, '/XML', xml.path, '/F']);
+  }
+
+  @override
+  Future<void> remove() async {
+    final tokenFile = File('${await _data()}\\token');
+    if (tokenFile.existsSync()) {
+      final client = EngineClient(_local(defaultApiPort), tokenFile.readAsStringSync().trim());
+      try {
+        await client.post('/restore');
+        await client.post('/quit');
+      } catch (_) {}
+      client.close();
+    }
+    await _asAdmin(['/Delete', '/TN', _task, '/F']);
+  }
+}
+
+/// Linux: the engine is a child of the app and stops with it.
+class ChildHost extends EngineHost {
+  Process? _proc;
+
+  @override
+  bool get runsInBackground => false;
+
+  @override
+  Future<EngineClient?> connect() async {
+    final exeDir = File(Platform.resolvedExecutable).parent.path;
+    final bin = '$exeDir${Platform.pathSeparator}bin';
+    final data = '${(await getApplicationSupportDirectory()).path}${Platform.pathSeparator}engine';
+    await Directory(data).create(recursive: true);
+    final token = _token();
+    final port = await _freePort(defaultApiPort);
+    final exe = '$bin${Platform.pathSeparator}openair-engine${Platform.isWindows ? '.exe' : ''}';
+    if (!File(exe).existsSync()) throw EngineError('The engine is missing ($exe). Run tools/fetch_helpers first.');
+    _proc = await Process.start(
+      exe,
+      ['serve', '--data', data, '--bin', bin, '--port', '$port', '--token', token],
+      environment: {'OPENAIR_WATCH_STDIN': '1'},
+    );
+    _proc!.stdout.drain<void>();
+    _proc!.stderr.drain<void>();
+    final client = EngineClient(_local(port), token);
+    for (var i = 0; i < 50; i++) {
+      if (await client.alive()) return client;
+      await Future.delayed(const Duration(milliseconds: 200));
+    }
+    throw EngineError('The engine did not start');
+  }
+
+  @override
+  Future<void> stop() async {
+    final p = _proc;
+    if (p == null) return;
+    await p.stdin.close();
+    await p.exitCode.timeout(
+      const Duration(seconds: 6),
+      onTimeout: () {
+        p.kill();
+        return -1;
+      },
+    );
+  }
+}
+
+Future<int> _freePort(int preferred) async {
+  for (final p in [preferred, 0]) {
+    try {
+      final s = await ServerSocket.bind(InternetAddress.loopbackIPv4, p);
+      final port = s.port;
+      await s.close();
+      return port;
+    } catch (_) {}
+  }
+  return preferred;
+}
+
+/// Android: the engine runs in a background isolate of this process; the VPN service keeps the
+/// process alive, and its traffic goes to the engine's proxies.
+class AndroidHost extends EngineHost {
+  static const channel = MethodChannel('openair/android');
+
+  @override
+  bool get runsInBackground => true;
+
+  @override
+  Future<EngineClient?> connect() async {
+    final info = Map<String, dynamic>.from(await channel.invokeMethod('paths'));
+    final token = _token();
+    final port = await _freePort(defaultApiPort);
+    final ready = ReceivePort();
+    await Isolate.spawn(androidEngineMain, [
+      info['files'] as String,
+      info['lib'] as String,
+      port,
+      token,
+      RootIsolateToken.instance!,
+      ready.sendPort,
+    ]);
+    await ready.first;
+    return EngineClient(_local(port), token);
+  }
+}
+
+Future<void> androidEngineMain(List<Object> args) async {
+  final [data as String, lib as String, port as int, token as String, root as RootIsolateToken, ready as SendPort] =
+      args;
+  BackgroundIsolateBinaryMessenger.ensureInitialized(root);
+  final engine = Engine(
+    dataDir: '$data/engine',
+    binDir: lib,
+    system: AndroidNet(AndroidHost.channel),
+    exeFor: (name) => '$lib/lib$name.so',
+  );
+  final api = Api(engine, token: token, port: port);
+  await api.start();
+  ready.send(true);
+  await engine.apply();
+}

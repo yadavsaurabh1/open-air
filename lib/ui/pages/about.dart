@@ -1,0 +1,162 @@
+import 'package:material_ui/material_ui.dart';
+import 'package:url_launcher/url_launcher.dart';
+
+import '../logo.dart';
+import '../theme.dart';
+import '../widgets.dart';
+
+class Credit {
+  final String name, by, license, what, url;
+  const Credit(this.name, this.by, this.license, this.what, this.url);
+}
+
+const credits = [
+  Credit('ByeDPI', 'hufrea', 'MIT', 'The split proxy (ciadpi) behind Unblock.', 'https://github.com/hufrea/byedpi'),
+  Credit(
+    'Xray-core',
+    'Project X (XTLS)',
+    'MPL-2.0',
+    'The WireGuard client and finalmask noise that carry WARP.',
+    'https://github.com/XTLS/Xray-core',
+  ),
+  Credit(
+    'Cloudflare WARP',
+    'Cloudflare',
+    'Service',
+    'The free WARP network. Used under Cloudflare\'s terms of service.',
+    'https://one.one.one.one',
+  ),
+  Credit(
+    'Hiddify',
+    'Hiddify',
+    'GPL-3.0 with Hiddify terms',
+    'Where WARP\'s addresses and ports are, the handshake scanner and WARP in WARP. '
+        'OpenAir reimplements these in Dart; the disguise preset packets are taken from Hiddify\'s presets.',
+    'https://github.com/hiddify/hiddify-app',
+  ),
+  Credit(
+    'NetUnblock',
+    'violet-non-rendered-object',
+    'MIT',
+    'The Windows app OpenAir grew out of.',
+    'https://github.com/violet-non-rendered-object/NetUnblock',
+  ),
+  Credit(
+    'warp-plus',
+    'bepass-org',
+    'MIT',
+    'The list of WARP address ranges and ports.',
+    'https://github.com/bepass-org/warp-plus',
+  ),
+  Credit('wgcf', 'ViRb3', 'MIT', 'How a WARP device account is registered.', 'https://github.com/ViRb3/wgcf'),
+  Credit(
+    'AmneziaWG',
+    'Amnezia',
+    'MIT',
+    'The junk packet and I1–I5 signature packet formats used by the disguises.',
+    'https://github.com/amnezia-vpn/amneziawg-go',
+  ),
+  Credit(
+    'hev-socks5-tunnel',
+    'hev (heiher)',
+    'MIT',
+    'Turns the Android VPN into SOCKS connections.',
+    'https://github.com/heiher/hev-socks5-tunnel',
+  ),
+  Credit(
+    'Wintun',
+    'WireGuard LLC',
+    'Prebuilt binaries license',
+    'The network adapter behind system-wide WARP on Windows.',
+    'https://www.wintun.net',
+  ),
+  Credit(
+    'WireGuard',
+    'Jason A. Donenfeld',
+    'Protocol',
+    'The tunnel protocol. "WireGuard" is a registered trademark of Jason A. Donenfeld.',
+    'https://www.wireguard.com',
+  ),
+  Credit(
+    'Flutter and Dart',
+    'Google and contributors',
+    'BSD-3-Clause',
+    'The app and the engine.',
+    'https://flutter.dev',
+  ),
+  Credit(
+    'cryptography',
+    'dint.dev',
+    'Apache-2.0',
+    'X25519, ChaCha20-Poly1305, BLAKE2s and AES for the handshake scanner and QUIC packets.',
+    'https://pub.dev/packages/cryptography',
+  ),
+  Credit(
+    'tray_manager, window_manager, launch_at_startup',
+    'LeanFlutter',
+    'MIT',
+    'Menu bar and tray icon, the window, opening at login.',
+    'https://github.com/leanflutter',
+  ),
+  Credit(
+    'Tranco',
+    'Le Pochat et al.',
+    'Research list',
+    'The ranked site list used to test what the filter blocks.',
+    'https://tranco-list.eu',
+  ),
+];
+
+class AboutPage extends StatelessWidget {
+  const AboutPage({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final p = Palette.of(context);
+    return PageBody(
+      title: 'About',
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(bottom: 22),
+          child: Row(
+            children: [
+              const Logo(size: 56, tile: true),
+              const SizedBox(width: 14),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text('OpenAir', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w600)),
+                  Text('Gets you past network filters.', style: TextStyle(color: p.muted)),
+                ],
+              ),
+            ],
+          ),
+        ),
+        Section(
+          title: 'Built with',
+          footer: 'Thank you to everyone above. Their licenses come with the app; tap Licenses for the full texts.',
+          children: [
+            for (final c in credits)
+              Row2(
+                title: c.name,
+                subtitle: '${c.what}\n${c.by} · ${c.license}',
+                trailing: Icon(Icons.open_in_new, size: 15, color: p.muted),
+                onTap: () => launchUrl(Uri.parse(c.url)),
+              ),
+          ],
+        ),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: OutlinedButton(
+            onPressed: () => showLicensePage(
+              context: context,
+              applicationName: 'OpenAir',
+              applicationLegalese: 'Free software under the GNU GPL v3.',
+            ),
+            child: const Text('Licenses'),
+          ),
+        ),
+      ],
+    );
+  }
+}

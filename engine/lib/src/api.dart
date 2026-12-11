@@ -1,0 +1,98 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'engine.dart';
+import 'log.dart';
+import 'settings.dart';
+import 'warp/account.dart';
+
+const defaultApiPort = 47853;
+
+/// A small HTTP API on 127.0.0.1 for the app. Every request needs the token, so other local
+/// programs can't switch the network around.
+class Api {
+  final Engine engine;
+  final String token;
+  final int port;
+  final void Function()? onQuit;
+  HttpServer? _server;
+
+  Api(this.engine, {required this.token, this.port = defaultApiPort, this.onQuit});
+
+  Future<void> start() async {
+    _server = await HttpServer.bind(InternetAddress.loopbackIPv4, port);
+    _server!.listen(_handle);
+    Log.add('api', 'listening on 127.0.0.1:$port');
+  }
+
+  Future<void> _handle(HttpRequest req) async {
+    final res = req.response;
+    res.headers.contentType = ContentType.json;
+    try {
+      if (req.headers.value('x-openair-token') != token) {
+        res.statusCode = 401;
+        res.write(jsonEncode({'error': 'bad token'}));
+        return;
+      }
+      final body = req.method == 'POST' ? await utf8.decodeStream(req) : '';
+      final j = body.isEmpty ? <String, dynamic>{} : jsonDecode(body) as Map<String, dynamic>;
+      final out = await _route(req.method, req.uri, j);
+      res.write(jsonEncode(out));
+    } catch (e) {
+      res.statusCode = 500;
+      res.write(jsonEncode({'error': e is StateError ? e.message : '$e'}));
+    } finally {
+      await res.close();
+    }
+  }
+
+  Future<Object?> _route(String method, Uri uri, Map<String, dynamic> j) async {
+    switch ((method, uri.path)) {
+      case ('GET', '/state'):
+        return engine.state();
+      case ('GET', '/log'):
+        return Log.since(int.tryParse(uri.queryParameters['since'] ?? '0') ?? 0);
+      case ('POST', '/settings'):
+        await engine.update(Settings.fromJson(j));
+        return engine.state();
+      case ('POST', '/warp/scan'):
+        unawaited(
+          engine.scan(deep: j['deep'] == true).catchError((Object e) {
+            Log.add('warp', 'scan failed: $e');
+            return <Map<String, dynamic>>[];
+          }),
+        );
+        return engine.state();
+      case ('POST', '/warp/scan/stop'):
+        engine.stopScan();
+        return engine.state();
+      case ('POST', '/warp/reconnect'):
+        await engine.reconnect();
+        return engine.state();
+      case ('POST', '/warp/register'):
+        await engine.register(exit: j['exit'] == true);
+        return engine.state();
+      case ('POST', '/warp/import'):
+        await engine.setAccount(WarpAccount.fromConf(j['conf'] as String), exit: j['exit'] == true);
+        return engine.state();
+      case ('POST', '/warp/remove'):
+        await engine.removeAccount(exit: j['exit'] == true);
+        return engine.state();
+      case ('POST', '/check'):
+        return await engine.check(j['host'] as String);
+      case ('POST', '/dns/clear'):
+        engine.clearDnsCache();
+        return {'ok': true};
+      case ('POST', '/restore'):
+        await engine.restoreSystem();
+        return engine.state();
+      case ('POST', '/quit'):
+        Timer(const Duration(milliseconds: 100), () => onQuit?.call());
+        return {'ok': true};
+    }
+    throw StateError('no route ${uri.path}');
+  }
+
+  Future<void> stop() async => _server?.close(force: true);
+}

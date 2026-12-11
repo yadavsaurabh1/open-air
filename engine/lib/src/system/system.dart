@@ -1,0 +1,349 @@
+import 'dart:convert';
+import 'dart:io';
+
+import '../log.dart';
+
+/// Points the device at the local proxy and DNS server, and puts everything back afterwards.
+abstract class SystemNet {
+  /// The port the local DNS server must listen on so the system can use it.
+  int get dnsPort;
+
+  /// Route the system's proxy setting to 127.0.0.1:[port]; null turns it off (restores).
+  /// [exclude]: apps to leave out, where the system routes per app (Android's VPN).
+  Future<void> setProxy(int? port, List<String> bypass, {List<String> exclude = const []});
+
+  /// Null when WARP can take over the whole device with a TUN; otherwise what is missing.
+  Future<String?> tunBlocker(String xray);
+
+  /// Use the local DNS server (true) or put the previous DNS back (false).
+  Future<void> setDns(bool on);
+
+  /// Undo everything this app changed, even after a crash (from the saved backup).
+  Future<void> restore();
+
+  static SystemNet forPlatform(String dataDir) {
+    if (Platform.isMacOS) return MacNet(dataDir);
+    if (Platform.isWindows) return WindowsNet(dataDir);
+    if (Platform.isLinux) return LinuxNet(dataDir);
+    return NoSystemNet();
+  }
+}
+
+/// For platforms where the app routes traffic itself (Android's VPN service) or the user only
+/// wants apps they configure by hand.
+class NoSystemNet implements SystemNet {
+  @override
+  int get dnsPort => 5353;
+  @override
+  Future<void> setProxy(int? port, List<String> bypass, {List<String> exclude = const []}) async {}
+  @override
+  Future<void> setDns(bool on) async {}
+  @override
+  Future<void> restore() async {}
+  @override
+  Future<String?> tunBlocker(String xray) async => 'System changes are turned off for this engine';
+}
+
+/// Remembers the settings we replaced, on disk, so a crash can't leave the system broken.
+class Backup {
+  final File file;
+  Backup(String dataDir) : file = File('$dataDir${Platform.pathSeparator}system-backup.json');
+
+  Map<String, dynamic> read() {
+    try {
+      return jsonDecode(file.readAsStringSync());
+    } catch (_) {
+      return {};
+    }
+  }
+
+  void write(Map<String, dynamic> m) {
+    file.parent.createSync(recursive: true);
+    file.writeAsStringSync(jsonEncode(m));
+  }
+
+  /// Save [value] under [key] unless something is already saved there (the original wins).
+  void keep(String key, Object value) {
+    final m = read();
+    if (!m.containsKey(key)) {
+      m[key] = value;
+      write(m);
+    }
+  }
+
+  Object? take(String key) {
+    final m = read();
+    final v = m.remove(key);
+    write(m);
+    return v;
+  }
+}
+
+bool _isRoot() => Process.runSync('id', ['-u']).stdout.toString().trim() == '0';
+
+Future<String> run(String exe, List<String> args) async {
+  final r = await Process.run(exe, args);
+  if (r.exitCode != 0) {
+    final msg = '$exe ${args.join(' ')}: ${(r.stderr as String).trim()} ${(r.stdout as String).trim()}';
+    Log.add('system', msg);
+    throw ProcessException(exe, args, msg, r.exitCode);
+  }
+  return (r.stdout as String).trim();
+}
+
+// ---------------------------------------------------------------- macOS (engine runs as root)
+
+class MacNet implements SystemNet {
+  final Backup backup;
+  MacNet(String dataDir) : backup = Backup(dataDir);
+
+  @override
+  Future<String?> tunBlocker(String xray) async =>
+      _isRoot() ? null : 'System-wide WARP needs the background service (Settings → Reinstall service)';
+
+  @override
+  int get dnsPort => 53;
+
+  Future<List<String>> _services() async {
+    final out = await run('networksetup', ['-listallnetworkservices']);
+    return out.split('\n').skip(1).where((l) => l.trim().isNotEmpty && !l.startsWith('*')).toList();
+  }
+
+  @override
+  Future<void> setDns(bool on) async {
+    for (final s in await _services()) {
+      if (on) {
+        final cur = await run('networksetup', ['-getdnsservers', s]);
+        final ips = cur.contains("aren't any")
+            ? <String>[]
+            : cur.split('\n').where((l) => l.trim() != '127.0.0.1').toList();
+        backup.keep('dns:$s', ips);
+        await run('networksetup', ['-setdnsservers', s, '127.0.0.1']);
+      } else {
+        final saved = (backup.take('dns:$s') as List?)?.cast<String>() ?? [];
+        await run('networksetup', [
+          '-setdnsservers',
+          s,
+          ...(saved.isEmpty ? ['Empty'] : saved),
+        ]);
+      }
+    }
+    await Process.run('dscacheutil', ['-flushcache']);
+    await Process.run('killall', ['-HUP', 'mDNSResponder']);
+    Log.add('system', on ? 'system DNS -> 127.0.0.1' : 'system DNS restored');
+  }
+
+  @override
+  Future<void> setProxy(int? port, List<String> bypass, {List<String> exclude = const []}) async {
+    for (final s in await _services()) {
+      if (port != null) {
+        final cur = await run('networksetup', ['-getsocksfirewallproxy', s]);
+        String field(String k) => RegExp('^$k: (.*)\$', multiLine: true).firstMatch(cur)?.group(1)?.trim() ?? '';
+        if (!(field('Server') == '127.0.0.1' && field('Enabled') == 'Yes')) {
+          backup.keep('socks:$s', {
+            'enabled': field('Enabled') == 'Yes',
+            'server': field('Server'),
+            'port': field('Port'),
+          });
+        }
+        await run('networksetup', ['-setsocksfirewallproxy', s, '127.0.0.1', '$port']);
+        await run('networksetup', ['-setproxybypassdomains', s, ...bypass]);
+      } else {
+        final saved = backup.take('socks:$s') as Map?;
+        if (saved != null && saved['enabled'] == true && (saved['server'] as String).isNotEmpty) {
+          await run('networksetup', ['-setsocksfirewallproxy', s, saved['server'], saved['port']]);
+        } else {
+          await run('networksetup', ['-setsocksfirewallproxystate', s, 'off']);
+        }
+      }
+    }
+    Log.add('system', port != null ? 'system proxy -> 127.0.0.1:$port' : 'system proxy restored');
+  }
+
+  @override
+  Future<void> restore() async {
+    final keys = backup.read().keys.toList();
+    if (keys.any((k) => k.startsWith('dns:'))) await setDns(false);
+    if (keys.any((k) => k.startsWith('socks:'))) await setProxy(null, const []);
+  }
+}
+
+// ---------------------------------------------------------------- Windows (engine runs as user)
+
+class WindowsNet implements SystemNet {
+  final Backup backup;
+  WindowsNet(String dataDir) : backup = Backup(dataDir);
+
+  @override
+  Future<String?> tunBlocker(String xray) async {
+    if ((await Process.run('net', ['session'])).exitCode != 0) {
+      return 'System-wide WARP needs the background service, which runs as administrator';
+    }
+    final dll = '${File(xray).parent.path}${Platform.pathSeparator}wintun.dll';
+    return File(dll).existsSync() ? null : 'wintun.dll is missing next to xray.exe';
+  }
+
+  static const _key = r'HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings';
+
+  @override
+  int get dnsPort => 53; // Windows has no privileged ports
+
+  Future<String?> _reg(String name) async {
+    final r = await Process.run('reg', ['query', _key, '/v', name]);
+    if (r.exitCode != 0) return null;
+    final m = RegExp('$name\\s+REG_\\w+\\s+(.*)').firstMatch(r.stdout as String);
+    return m?.group(1)?.trim();
+  }
+
+  Future<void> _set(String name, String type, String value) =>
+      run('reg', ['add', _key, '/v', name, '/t', type, '/d', value, '/f']);
+
+  /// Tell WinINet (and browsers that follow it) that the proxy setting changed.
+  Future<void> _refresh() => Process.run('powershell', [
+    '-NoProfile',
+    '-Command',
+    r'''$s='[DllImport("wininet.dll")] public static extern bool InternetSetOption(int a,int b,int c,int d);';
+$t=Add-Type -MemberDefinition $s -Name W -Namespace I -PassThru; $t::InternetSetOption(0,39,0,0)|Out-Null; $t::InternetSetOption(0,37,0,0)|Out-Null''',
+  ]);
+
+  @override
+  Future<void> setProxy(int? port, List<String> bypass, {List<String> exclude = const []}) async {
+    if (port != null) {
+      backup.keep('proxy', {
+        'enable': await _reg('ProxyEnable') ?? '0x0',
+        'server': await _reg('ProxyServer') ?? '',
+        'override': await _reg('ProxyOverride') ?? '',
+      });
+      await _set('ProxyEnable', 'REG_DWORD', '1');
+      await _set('ProxyServer', 'REG_SZ', 'socks=127.0.0.1:$port');
+      await _set('ProxyOverride', 'REG_SZ', ['<local>', ...bypass].join(';'));
+    } else {
+      final saved = backup.take('proxy') as Map?;
+      await _set('ProxyEnable', 'REG_DWORD', saved?['enable'] == '0x1' ? '1' : '0');
+      if (saved != null) {
+        await _set('ProxyServer', 'REG_SZ', saved['server']);
+        await _set('ProxyOverride', 'REG_SZ', saved['override']);
+      }
+    }
+    await _refresh();
+    Log.add('system', port != null ? 'system proxy -> 127.0.0.1:$port' : 'system proxy restored');
+  }
+
+  /// Changing adapter DNS needs admin: one UAC prompt per change.
+  Future<void> _elevated(String command) => run('powershell', [
+    '-NoProfile',
+    '-Command',
+    "Start-Process powershell -Verb RunAs -Wait -WindowStyle Hidden -ArgumentList '-NoProfile','-Command',\"$command\"",
+  ]);
+
+  @override
+  Future<void> setDns(bool on) async {
+    if (on) {
+      final cur = await run('powershell', [
+        '-NoProfile',
+        '-Command',
+        r"Get-NetAdapter | ? Status -eq Up | % { $_.ifIndex.ToString() + '=' + ((Get-DnsClientServerAddress -InterfaceIndex $_.ifIndex -AddressFamily IPv4).ServerAddresses -join ',') }",
+      ]);
+      backup.keep('dns', cur);
+      await _elevated(
+        r"Get-NetAdapter | ? Status -eq Up | % { Set-DnsClientServerAddress -InterfaceIndex $_.ifIndex -ServerAddresses 127.0.0.1 }",
+      );
+    } else {
+      final saved = (backup.take('dns') as String?) ?? '';
+      final cmds = <String>[];
+      for (final line in saved.split('\n').where((l) => l.contains('='))) {
+        final idx = line.split('=')[0].trim();
+        final ips = line.split('=')[1].trim();
+        cmds.add(
+          ips.isEmpty
+              ? 'Set-DnsClientServerAddress -InterfaceIndex $idx -ResetServerAddresses'
+              : "Set-DnsClientServerAddress -InterfaceIndex $idx -ServerAddresses ${ips.split(',').map((i) => "'$i'").join(',')}",
+        );
+      }
+      if (cmds.isEmpty) {
+        cmds.add(r'Get-NetAdapter | % { Set-DnsClientServerAddress -InterfaceIndex $_.ifIndex -ResetServerAddresses }');
+      }
+      await _elevated(cmds.join('; '));
+    }
+    await Process.run('ipconfig', ['/flushdns']);
+    Log.add('system', on ? 'system DNS -> 127.0.0.1' : 'system DNS restored');
+  }
+
+  @override
+  Future<void> restore() async {
+    final m = backup.read();
+    if (m.containsKey('dns')) await setDns(false);
+    if (m.containsKey('proxy')) await setProxy(null, const []);
+  }
+}
+
+// ---------------------------------------------------------------- Linux (engine runs as user)
+
+class LinuxNet implements SystemNet {
+  final Backup backup;
+  LinuxNet(String dataDir) : backup = Backup(dataDir);
+
+  @override
+  Future<String?> tunBlocker(String xray) async {
+    if (_isRoot()) return null;
+    final caps = await Process.run('getcap', [xray]);
+    return '${caps.stdout}'.contains('cap_net_admin') ? null : 'System-wide WARP needs network permission for xray';
+  }
+
+  @override
+  int get dnsPort => 5354; // unprivileged; systemd-resolved accepts address:port
+
+  Future<String> _gs(List<String> a) => run('gsettings', a);
+
+  @override
+  Future<void> setProxy(int? port, List<String> bypass, {List<String> exclude = const []}) async {
+    if (port != null) {
+      backup.keep('proxy', {
+        'mode': await _gs(['get', 'org.gnome.system.proxy', 'mode']),
+        'host': await _gs(['get', 'org.gnome.system.proxy.socks', 'host']),
+        'port': await _gs(['get', 'org.gnome.system.proxy.socks', 'port']),
+        'ignore': await _gs(['get', 'org.gnome.system.proxy', 'ignore-hosts']),
+      });
+      await _gs(['set', 'org.gnome.system.proxy.socks', 'host', '127.0.0.1']);
+      await _gs(['set', 'org.gnome.system.proxy.socks', 'port', '$port']);
+      await _gs(['set', 'org.gnome.system.proxy', 'ignore-hosts', jsonEncode(bypass).replaceAll('"', "'")]);
+      await _gs(['set', 'org.gnome.system.proxy', 'mode', 'manual']);
+    } else {
+      final s = backup.take('proxy') as Map?;
+      if (s != null) {
+        await _gs(['set', 'org.gnome.system.proxy.socks', 'host', s['host']]);
+        await _gs(['set', 'org.gnome.system.proxy.socks', 'port', s['port']]);
+        await _gs(['set', 'org.gnome.system.proxy', 'ignore-hosts', s['ignore']]);
+        await _gs(['set', 'org.gnome.system.proxy', 'mode', s['mode']]);
+      } else {
+        await _gs(['set', 'org.gnome.system.proxy', 'mode', 'none']);
+      }
+    }
+    Log.add('system', port != null ? 'system proxy -> 127.0.0.1:$port' : 'system proxy restored');
+  }
+
+  Future<String> _defaultLink() async {
+    final out = await run('ip', ['route', 'get', '1.1.1.1']);
+    return RegExp(r'dev (\S+)').firstMatch(out)?.group(1) ?? '';
+  }
+
+  @override
+  Future<void> setDns(bool on) async {
+    final link = on ? await _defaultLink() : (backup.take('dnslink') as String? ?? await _defaultLink());
+    if (link.isEmpty) throw StateError('no default network interface');
+    if (on) {
+      backup.keep('dnslink', link);
+      await run('pkexec', ['sh', '-c', 'resolvectl dns $link 127.0.0.1:$dnsPort && resolvectl domain $link "~."']);
+    } else {
+      await run('pkexec', ['resolvectl', 'revert', link]);
+    }
+    Log.add('system', on ? 'system DNS -> 127.0.0.1:$dnsPort on $link' : 'system DNS restored on $link');
+  }
+
+  @override
+  Future<void> restore() async {
+    final m = backup.read();
+    if (m.containsKey('dnslink')) await setDns(false);
+    if (m.containsKey('proxy')) await setProxy(null, const []);
+  }
+}

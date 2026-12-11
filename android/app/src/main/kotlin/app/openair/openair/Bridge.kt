@@ -1,0 +1,123 @@
+package app.openair.openair
+
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.net.VpnService
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.service.quicksettings.TileService
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.embedding.engine.FlutterEngineCache
+import io.flutter.embedding.engine.dart.DartExecutor
+import io.flutter.plugin.common.MethodCall
+import io.flutter.plugin.common.MethodChannel
+
+// One Flutter engine per process, shared by the activity and the Quick Settings tiles. The OpenAir
+// engine isolate lives inside it, so it has to outlive the activity.
+object Bridge {
+    private const val ENGINE = "main"
+    private val main = Handler(Looper.getMainLooper())
+    private var tiles: MethodChannel? = null
+    private var ready = false
+    private val waiting = mutableListOf<Pair<String, Boolean>>()
+    private var state = mapOf<String, Any?>()
+
+    var activity: MainActivity? = null
+
+    fun engine(context: Context): FlutterEngine {
+        FlutterEngineCache.getInstance().get(ENGINE)?.let { return it }
+        val app = context.applicationContext
+        val engine = FlutterEngine(app)
+        val messenger = engine.dartExecutor.binaryMessenger
+        MethodChannel(messenger, "openair/android").setMethodCallHandler { call, result -> android(app, call, result) }
+        tiles = MethodChannel(messenger, "openair/tiles").apply {
+            setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "ready" -> {
+                        ready = true
+                        waiting.forEach { (what, on) -> send(what, on) }
+                        waiting.clear()
+                    }
+                    "state" -> {
+                        @Suppress("UNCHECKED_CAST")
+                        state = call.arguments as Map<String, Any?>
+                        refreshTiles(app)
+                    }
+                }
+                result.success(null)
+            }
+        }
+        engine.dartExecutor.executeDartEntrypoint(DartExecutor.DartEntrypoint.createDefault())
+        FlutterEngineCache.getInstance().put(ENGINE, engine)
+        return engine
+    }
+
+    fun isOn(what: String) = state[what] == true
+
+    fun label(what: String) = state["${what}Label"] as? String ?: "Off"
+
+    fun set(context: Context, what: String, on: Boolean) {
+        engine(context)
+        state = state + mapOf(what to on, "${what}Label" to if (on) "Starting…" else "Off")
+        if (ready) send(what, on) else waiting += what to on
+    }
+
+    private fun send(what: String, on: Boolean) {
+        tiles?.invokeMethod("set", mapOf("what" to what, "on" to on))
+    }
+
+    private fun refreshTiles(context: Context) {
+        for (tile in listOf(WarpTile::class.java, UnblockTile::class.java)) {
+            TileService.requestListeningState(context, ComponentName(context, tile))
+        }
+    }
+
+    private fun android(app: Context, call: MethodCall, result: MethodChannel.Result) {
+        when (call.method) {
+            "paths" -> result.success(mapOf("files" to app.filesDir.path, "lib" to app.applicationInfo.nativeLibraryDir))
+            "accent" -> result.success(
+                if (Build.VERSION.SDK_INT >= 31) app.getColor(android.R.color.system_accent1_500) else null,
+            )
+            "vpnStart" -> {
+                val port = call.argument<Int>("socksPort") ?: return result.success(false)
+                val exclude = call.argument<List<String>>("exclude") ?: emptyList()
+                askVpn(app) { ok ->
+                    val started = ok && try {
+                        OpenAirVpn.start(app, port, exclude)
+                        true
+                    } catch (_: IllegalStateException) {
+                        false // Android refused a start from the background
+                    }
+                    result.success(started)
+                }
+            }
+            "vpnStop" -> {
+                OpenAirVpn.stop(app)
+                result.success(null)
+            }
+            "apps" -> Thread {
+                val apps = launchableApps(app)
+                main.post { result.success(apps) }
+            }.start()
+            else -> result.notImplemented()
+        }
+    }
+
+    private fun askVpn(app: Context, done: (Boolean) -> Unit) {
+        if (VpnService.prepare(app) == null) return done(true)
+        activity?.askVpn(done) ?: done(false)
+    }
+
+    private fun launchableApps(app: Context): List<Map<String, String>> {
+        val pm = app.packageManager
+        val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        return pm.queryIntentActivities(launcher, 0)
+            .map { it.activityInfo.applicationInfo }
+            .distinctBy { it.packageName }
+            .filter { it.packageName != app.packageName }
+            .map { mapOf("id" to it.packageName, "name" to pm.getApplicationLabel(it).toString()) }
+            .sortedBy { it["name"]!!.lowercase() }
+    }
+}

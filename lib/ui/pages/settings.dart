@@ -1,0 +1,105 @@
+import 'dart:io';
+
+import 'package:material_ui/material_ui.dart';
+
+import '../../core/app_state.dart';
+import '../../core/desktop.dart';
+import '../widgets.dart';
+
+class SettingsPage extends StatelessWidget {
+  const SettingsPage({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final a = AppScope.of(context);
+    final desktop = Platform.isMacOS || Platform.isWindows || Platform.isLinux;
+    final mac = Platform.isMacOS;
+    return PageBody(
+      title: 'Settings',
+      children: [
+        Section(
+          title: 'Appearance',
+          children: [
+            ChoiceRow<String>(
+              title: 'Theme',
+              value: a.prefs.theme,
+              options: const {'system': 'Match the system', 'light': 'Light', 'dark': 'Dark'},
+              onChanged: (v) => a.savePrefs((p) => p.theme = v),
+            ),
+          ],
+        ),
+        if (desktop)
+          Section(
+            title: 'Running in the background',
+            footer: mac
+                ? 'Closing the window keeps OpenAir in the menu bar. The engine is a system service, so Unblock '
+                      'and WARP keep working even after you quit the app.'
+                : 'Closing the window keeps OpenAir in the system tray. Quitting stops Unblock and WARP.',
+            children: [
+              SwitchRow(
+                title: 'Open at login',
+                value: a.prefs.startAtLogin,
+                onChanged: (v) async {
+                  await a.savePrefs((p) => p.startAtLogin = v);
+                  await applyLaunchAtLogin(v);
+                },
+              ),
+              SwitchRow(
+                title: 'Start in the ${mac ? 'menu bar' : 'tray'}',
+                subtitle: 'Don\'t show the window when opened at login.',
+                value: a.prefs.startHidden,
+                onChanged: (v) => a.savePrefs((p) => p.startHidden = v),
+              ),
+              if (a.host.runsInBackground)
+                SwitchRow(
+                  title: 'Turn everything off when quitting',
+                  value: a.prefs.turnOffOnQuit,
+                  onChanged: (v) => a.savePrefs((p) => p.turnOffOnQuit = v),
+                ),
+            ],
+          ),
+        Section(
+          title: 'Network',
+          children: [
+            Row2(
+              title: 'Restore network settings now',
+              subtitle: 'If something was left behind after a crash, this puts the proxy and DNS back.',
+              trailing: OutlinedButton(
+                onPressed: () => a.run('/restore', null, 'Network settings restored'),
+                child: const Text('Restore'),
+              ),
+            ),
+          ],
+        ),
+        if (mac || a.platform == 'windows')
+          Section(
+            title: 'Background service',
+            footer: mac
+                ? 'Installed in /Library/Application Support/OpenAir. It runs as administrator to answer DNS on '
+                      'port 53, change network settings and carry WARP for the whole Mac.'
+                : 'A scheduled task, "OpenAir Engine", that starts at sign-in as administrator. It needs that to '
+                      'change network settings and carry WARP for the whole PC.',
+            children: [
+              Row2(
+                title: 'Reinstall',
+                subtitle: 'Use after updating OpenAir if something misbehaves.',
+                trailing: OutlinedButton(onPressed: a.setUp, child: const Text('Reinstall')),
+              ),
+              Row2(
+                title: 'Uninstall',
+                subtitle: 'Stops everything, restores network settings and removes the service.',
+                trailing: OutlinedButton(onPressed: a.removeService, child: const Text('Uninstall')),
+              ),
+            ],
+          ),
+        Section(
+          title: 'Engine',
+          children: [
+            Row2(title: 'Version', trailing: Text('${a.raw['version'] ?? '?'}')),
+            Row2(title: 'Runs on', trailing: Text(a.platform)),
+          ],
+        ),
+      ],
+    );
+  }
+}
