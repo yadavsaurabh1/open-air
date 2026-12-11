@@ -131,11 +131,21 @@ jobs:
           printf 'storeFile=release.jks\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' \
             "$STORE_PASSWORD" "$KEY_ALIAS" "$KEY_PASSWORD" > android/key.properties
       - name: Build
+        env:
+          V: ${{ needs.version.outputs.name }}
+          N: ${{ github.run_number }}
         run: |
-          flutter build apk --release --target-platform android-arm64,android-x64 \
-            --build-name ${{ needs.version.outputs.name }} --build-number ${{ github.run_number }}
+          targets=android-arm64,android-x64
+          out=build/app/outputs/flutter-apk
           mkdir -p build/dist
-          cp build/app/outputs/flutter-apk/app-release.apk build/dist/OpenAir-${{ needs.version.outputs.name }}-android.apk
+          # one APK per CPU type: smaller downloads
+          flutter build apk --release --split-per-abi --target-platform $targets --build-name $V --build-number $N
+          for abi in arm64-v8a x86_64; do
+            cp $out/app-$abi-release.apk build/dist/OpenAir-$V-android-$abi.apk
+          done
+          # and one that runs on any of them
+          flutter build apk --release --target-platform $targets --build-name $V --build-number $N
+          cp $out/app-release.apk build/dist/OpenAir-$V-android-universal.apk
       - uses: actions/upload-artifact@v4
         with:
           name: android

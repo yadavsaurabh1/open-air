@@ -1,8 +1,8 @@
 ; Inno Setup script for the Windows installer.
 ;   flutter build windows --release
-;   iscc /DVersion=0.1.0 tools\openair.iss   ->  build\dist\OpenAir-Setup.exe
+;   iscc /DVersion=1.0.0 tools\openair.iss   ->  build\dist\OpenAir-Setup.exe
 #ifndef Version
-  #define Version "0.1.0"
+  #define Version "1.0.0"
 #endif
 #define Bundle "..\build\windows\x64\runner\Release"
 
