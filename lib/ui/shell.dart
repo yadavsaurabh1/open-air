@@ -62,27 +62,34 @@ Widget pageFor(Spot s) => switch (s) {
 class Shell extends StatefulWidget {
   const Shell({super.key});
 
+  /// Opens a page from outside the widget tree, such as the menu bar's Settings item.
+  static final open = ValueNotifier<Spot?>(null);
+
   static void go(BuildContext context, Spot spot) {
     final shell = context.findAncestorStateOfType<_ShellState>();
     if (shell != null && MediaQuery.sizeOf(context).width >= 720) {
       shell.show(spot);
     } else {
-      Navigator.of(context).push(
-        MaterialPageRoute(
-          builder: (_) => phone
-              ? Scaffold(
-                  body: NestedScrollView(
-                    headerSliverBuilder: (_, _) => [SliverAppBar.medium(title: Text(spot.label))],
-                    body: pageFor(spot),
-                  ),
-                )
-              : Scaffold(
-                  appBar: AppBar(title: Text(spot.label), scrolledUnderElevation: 0),
+      _push(context, spot);
+    }
+  }
+
+  static void _push(BuildContext context, Spot spot) {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => phone
+            ? Scaffold(
+                body: NestedScrollView(
+                  headerSliverBuilder: (_, _) => [SliverAppBar.medium(title: Text(spot.label))],
                   body: pageFor(spot),
                 ),
-        ),
-      );
-    }
+              )
+            : Scaffold(
+                appBar: AppBar(title: Text(spot.label), scrolledUnderElevation: 0),
+                body: pageFor(spot),
+              ),
+      ),
+    );
   }
 
   @override
@@ -94,6 +101,45 @@ class _ShellState extends State<Shell> {
   String? _shownToast;
 
   void show(Spot s) => setState(() => _spot = s);
+
+  AppState? _app;
+
+  void _opened() {
+    final s = Shell.open.value;
+    if (s == null) return;
+    Shell.open.value = null;
+    Navigator.of(context).popUntil((r) => r.isFirst);
+    if (MediaQuery.sizeOf(context).width >= 720) {
+      show(s);
+    } else {
+      Shell._push(context, s);
+    }
+  }
+
+  void _toAccount() => Shell.open.value = Spot.warpAccount;
+
+  @override
+  void initState() {
+    super.initState();
+    Shell.open.addListener(_opened);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final a = AppScope.of(context);
+    if (a != _app) {
+      _app?.accountWanted.removeListener(_toAccount);
+      _app = a..accountWanted.addListener(_toAccount);
+    }
+  }
+
+  @override
+  void dispose() {
+    Shell.open.removeListener(_opened);
+    _app?.accountWanted.removeListener(_toAccount);
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {

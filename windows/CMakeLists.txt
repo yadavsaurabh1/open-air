@@ -120,7 +120,8 @@ if(NOT EXISTS "${HELPERS_DIR}/xray.exe" OR NOT EXISTS "${HELPERS_DIR}/ciadpi.exe
 endif()
 
 include("${CMAKE_CURRENT_SOURCE_DIR}/flutter/ephemeral/generated_config.cmake")
-find_program(DART_EXE NAMES dart dart.bat HINTS "${FLUTTER_ROOT}/bin" REQUIRED)
+# dart.exe itself: the dart.bat wrapper would end the build step's script after its first command
+find_program(DART_EXE NAMES dart.exe HINTS "${FLUTTER_ROOT}/bin/cache/dart-sdk/bin" NO_DEFAULT_PATH REQUIRED)
 file(GLOB_RECURSE ENGINE_SOURCES "${ROOT_DIR}/engine/lib/*.dart" "${ROOT_DIR}/engine/bin/*.dart")
 set(ENGINE_EXE "${HELPERS_DIR}/openair-engine.exe")
 add_custom_command(

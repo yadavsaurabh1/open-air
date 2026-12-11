@@ -67,7 +67,11 @@ jobs:
         run: flutter build windows --release --build-name ${{ needs.version.outputs.name }} --build-number ${{ github.run_number }}
       - name: Check helpers
         shell: pwsh
-        run: Get-ChildItem build\windows\x64\runner\Release\bin -ErrorAction Stop
+        run: |
+          $bin = "build\windows\x64\runner\Release\bin"
+          foreach ($f in "openair-engine.exe", "xray.exe", "ciadpi.exe", "wintun.dll") {
+            if (-not (Test-Path "$bin\$f")) { throw "$f is missing from $bin" }
+          }
       - name: Make installer
         shell: pwsh
         run: |

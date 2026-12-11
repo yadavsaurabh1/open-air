@@ -17,14 +17,23 @@ Future<void> main(List<String> argv) async {
 
   switch (cmd) {
     case 'serve':
-      await _serve(
-        opt('data')!,
-        opt('bin')!,
-        int.tryParse(opt('port') ?? '') ?? defaultApiPort,
-        opt('token') ?? File(opt('token-file')!).readAsStringSync().trim(),
-        argv.contains('--verbose'),
-        noSystem: argv.contains('--no-system'),
-      );
+      // When the engine runs unseen (Windows scheduled task), the app reads why it died from here.
+      final failed = File('${opt('data')}${Platform.pathSeparator}engine-error.txt');
+      if (failed.existsSync()) failed.deleteSync();
+      try {
+        await _serve(
+          opt('data')!,
+          opt('bin')!,
+          int.tryParse(opt('port') ?? '') ?? defaultApiPort,
+          opt('token') ?? File(opt('token-file')!).readAsStringSync().trim(),
+          argv.contains('--verbose'),
+          noSystem: argv.contains('--no-system'),
+        );
+      } catch (e, st) {
+        failed.writeAsStringSync('$e\n$st');
+        stderr.writeln(e);
+        exit(1);
+      }
     case 'install':
       await _install(opt('from')!);
     case 'uninstall':

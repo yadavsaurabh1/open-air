@@ -132,16 +132,34 @@ class WindowsHost extends EngineHost {
       } catch (_) {}
       await Future.delayed(const Duration(seconds: 2));
     }
+    // A task left by a copy of OpenAir installed elsewhere would start that copy's engine: set up again instead.
+    final task = await Process.run('schtasks', ['/Query', '/TN', _task, '/XML']);
+    if (task.exitCode != 0 || !'${task.stdout}'.contains('$_bin\\openair-engine.exe')) {
+      client.close();
+      return null;
+    }
     final run = await Process.run('schtasks', ['/Run', '/TN', _task]);
     if (run.exitCode != 0) {
       client.close();
       return null;
     }
-    for (var i = 0; i < 50; i++) {
-      await Future.delayed(const Duration(milliseconds: 200));
+    // each failed connect to a closed port takes about 2 s on Windows, so count time rather than tries
+    final until = DateTime.now().add(const Duration(seconds: 20));
+    while (DateTime.now().isBefore(until)) {
+      await Future.delayed(const Duration(milliseconds: 300));
       if (await client.alive()) return client;
     }
-    throw EngineError('The background service did not start');
+    client.close();
+    throw EngineError('The background service did not start: ${await _whyNotRunning()}');
+  }
+
+  Future<String> _whyNotRunning() async {
+    final failed = File('${await _data()}\\engine-error.txt');
+    if (failed.existsSync()) return failed.readAsLinesSync().firstWhere((l) => l.trim().isNotEmpty, orElse: () => '');
+    if (!File('$_bin\\openair-engine.exe').existsSync()) return 'openair-engine.exe is missing from $_bin';
+    final q = await Process.run('schtasks', ['/Query', '/TN', _task, '/V', '/FO', 'LIST']);
+    final last = RegExp(r'Last Result:\s*(\S+)').firstMatch('${q.stdout}')?.group(1);
+    return last == null ? 'no reason given' : 'the task ended with code $last';
   }
 
   /// Run schtasks as administrator; Windows shows its permission prompt.
@@ -161,6 +179,14 @@ class WindowsHost extends EngineHost {
     }
   }
 
+  /// The account's SID: unlike DOMAIN\name it can't come out wrong (Microsoft accounts, SSH, renamed PCs).
+  Future<String> _userId() async {
+    final r = await Process.run('whoami', ['/user', '/fo', 'csv', '/nh']);
+    final sid = '${r.stdout}'.split(',').last.replaceAll('"', '').trim();
+    if (r.exitCode == 0 && sid.startsWith('S-1-')) return sid;
+    return '${Platform.environment['USERDOMAIN']}\\${Platform.environment['USERNAME']}';
+  }
+
   String _xml(String s) => s.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 
   @override
@@ -169,7 +195,7 @@ class WindowsHost extends EngineHost {
     await Directory(data).create(recursive: true);
     final tokenFile = File('$data\\token');
     if (!tokenFile.existsSync()) tokenFile.writeAsStringSync(_token());
-    final user = _xml('${Platform.environment['USERDOMAIN']}\\${Platform.environment['USERNAME']}');
+    final user = _xml(await _userId());
     // conhost --headless keeps the engine's console window from showing.
     final args = _xml(
       '--headless "$_bin\\openair-engine.exe" serve --data "$data" --bin "$_bin" '
@@ -197,7 +223,7 @@ class WindowsHost extends EngineHost {
   </Settings>
   <Actions Context="Author">
     <Exec>
-      <Command>conhost.exe</Command>
+      <Command>%SystemRoot%\\System32\\conhost.exe</Command>
       <Arguments>$args</Arguments>
     </Exec>
   </Actions>

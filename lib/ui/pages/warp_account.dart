@@ -13,14 +13,6 @@ class WarpAccountPage extends StatefulWidget {
 }
 
 class _WarpAccountPageState extends State<WarpAccountPage> {
-  bool _registering = false;
-
-  Future<void> _register(AppState a, {bool exit = false}) async {
-    setState(() => _registering = true);
-    await a.run('/warp/register', {'exit': exit}, 'Registered with Cloudflare');
-    if (mounted) setState(() => _registering = false);
-  }
-
   Future<void> _import(AppState a, {bool exit = false}) async {
     final text = await showDialog<String>(context: context, builder: (_) => const _ImportDialog());
     if (text == null || text.trim().isEmpty) return;
@@ -71,8 +63,8 @@ class _WarpAccountPageState extends State<WarpAccountPage> {
                       children: [
                         OutlinedButton(onPressed: () => _import(a), child: const Text('Import profile…')),
                         FilledButton(
-                          onPressed: _registering ? null : () => _register(a),
-                          child: Text(_registering ? 'Registering…' : 'Register'),
+                          onPressed: a.registering ? null : () => a.register(),
+                          child: Text(a.registering ? 'Registering…' : 'Register'),
                         ),
                       ],
                     ),
@@ -101,8 +93,8 @@ class _WarpAccountPageState extends State<WarpAccountPage> {
                       children: [
                         OutlinedButton(onPressed: () => _import(a), child: const Text('Import…')),
                         OutlinedButton(
-                          onPressed: _registering ? null : () => _register(a),
-                          child: Text(_registering ? 'Registering…' : 'New account'),
+                          onPressed: a.registering ? null : () => a.register(),
+                          child: Text(a.registering ? 'Registering…' : 'New account'),
                         ),
                         TextButton(
                           onPressed: () => _remove(a),
@@ -125,7 +117,7 @@ class _WarpAccountPageState extends State<WarpAccountPage> {
                       children: [
                         OutlinedButton(onPressed: () => _import(a, exit: true), child: const Text('Import…')),
                         OutlinedButton(
-                          onPressed: _registering ? null : () => _register(a, exit: true),
+                          onPressed: a.registering ? null : () => a.register(exit: true),
                           child: const Text('Register'),
                         ),
                       ],

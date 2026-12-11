@@ -35,6 +35,11 @@ class MainFlutterWindow: NSWindow {
     hideToMenuBar()
   }
 
+  @IBAction func openSettings(_ sender: Any?) {
+    showWindow()
+    channel?.invokeMethod("settings", arguments: nil)
+  }
+
   func hideToMenuBar() {
     orderOut(nil)
     NSApp.setActivationPolicy(.accessory)

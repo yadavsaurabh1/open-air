@@ -40,6 +40,10 @@ class AppState extends ChangeNotifier {
   Phase phase = Phase.starting;
   String? problem;
   bool busySetup = false;
+  bool registering = false;
+
+  /// Bumped when WARP is switched on without an account, so the UI can show the Account page.
+  final accountWanted = ValueNotifier(0);
 
   Map<String, dynamic> raw = const {};
   Settings settings = Settings();
@@ -133,6 +137,8 @@ class AppState extends ChangeNotifier {
         }
         if (log.isNotEmpty) _logSeq = log.last['n'] as int;
         if (log.length > 800) log.removeRange(0, log.length - 800);
+        final old = DateTime.now().subtract(Log.keep).toIso8601String();
+        log.removeWhere((l) => (l['t'] as String).compareTo(old) < 0);
       }
       if (problem != null && phase == Phase.ready) problem = null;
     } catch (e) {
@@ -150,6 +156,7 @@ class AppState extends ChangeNotifier {
   Future<void> change(void Function(Settings s) edit) async {
     final next = settings.copy();
     edit(next);
+    final firstWarp = !settings.warp.enabled && next.warp.enabled && warp['account'] == null;
     settings = next;
     _pending++;
     notifyListeners();
@@ -161,6 +168,20 @@ class AppState extends ChangeNotifier {
       _pending--;
       notifyListeners();
     }
+    if (firstWarp) {
+      accountWanted.value++;
+      await register();
+    }
+  }
+
+  /// Gets a WARP account from Cloudflare; WARP connects by itself once there is one.
+  Future<void> register({bool exit = false}) async {
+    if (registering) return;
+    registering = true;
+    notifyListeners();
+    await run('/warp/register', {'exit': exit}, 'Registered with Cloudflare');
+    registering = false;
+    notifyListeners();
   }
 
   Future<T?> run<T>(String path, [Object? body, String? done]) async {

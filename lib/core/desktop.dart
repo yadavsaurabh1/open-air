@@ -1,11 +1,14 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:ui' show AppExitResponse;
 
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart' show AppLifecycleListener;
 import 'package:launch_at_startup/launch_at_startup.dart';
 import 'package:tray_manager/tray_manager.dart' as tray;
 import 'package:window_manager/window_manager.dart' as win;
 
+import '../ui/shell.dart';
 import '../ui/status.dart';
 import 'app_state.dart';
 
@@ -55,9 +58,30 @@ class DesktopShell {
     }
     if (Platform.isMacOS) {
       _mac.setMethodCallHandler((call) async {
-        if (call.method == 'hidden') app.setWindowVisible(false);
+        switch (call.method) {
+          case 'hidden':
+            app.setWindowVisible(false);
+          case 'settings':
+            Shell.open.value = Spot.settings;
+        }
       });
+      // Cmd+Q and logging out go through here, so quitting cleans up the same way as the menu's Quit
+      AppLifecycleListener(
+        onExitRequested: () async {
+          if (!_quitting) {
+            _quitting = true;
+            await app.quit();
+          }
+          return AppExitResponse.exit;
+        },
+      );
     } else {
+      // a second launch of OpenAir asks this one to show itself
+      if (Platform.isWindows) {
+        const MethodChannel('openair/windows').setMethodCallHandler((call) async {
+          if (call.method == 'show') await show();
+        });
+      }
       w.addListener((e) {
         if (e is win.WindowCloseRequestedEvent && !_quitting) {
           e.request.cancel();
