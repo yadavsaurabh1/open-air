@@ -111,11 +111,12 @@ install(FILES "${AOT_LIBRARY}" DESTINATION "${INSTALL_BUNDLE_DATA_DIR}"
 # (tools/fetch_helpers); after that the engine is recompiled whenever its Dart code changes.
 set(ROOT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/..")
 set(HELPERS_DIR "${ROOT_DIR}/build/helpers/windows")
-if(NOT EXISTS "${HELPERS_DIR}/xray.exe" OR NOT EXISTS "${HELPERS_DIR}/ciadpi.exe" OR NOT EXISTS "${HELPERS_DIR}/wintun.dll")
+if(NOT EXISTS "${HELPERS_DIR}/xray.exe" OR NOT EXISTS "${HELPERS_DIR}/ciadpi.exe" OR NOT EXISTS "${HELPERS_DIR}/wintun.dll"
+   OR NOT EXISTS "${HELPERS_DIR}/WinDivert.dll")
   message(STATUS "Fetching ciadpi and xray")
   execute_process(COMMAND powershell -NoProfile -ExecutionPolicy Bypass -File "${ROOT_DIR}/tools/fetch_helpers.ps1" RESULT_VARIABLE FETCH_RESULT)
   if(NOT FETCH_RESULT EQUAL 0)
-    message(WARNING "Could not fetch the helpers; run tools/fetch_helpers yourself")
+    message(FATAL_ERROR "Could not fetch ciadpi and xray; see the error above, or run tools/fetch_helpers.ps1 yourself")
   endif()
 endif()
 
@@ -134,5 +135,15 @@ add_custom_command(
   VERBATIM)
 add_custom_target(openair_engine ALL DEPENDS "${ENGINE_EXE}")
 add_dependencies(${BINARY_NAME} openair_engine)
+
+# openair-divert: Unblock's packet-level half, built against the WinDivert SDK fetched above.
+enable_language(C)
+set(WINDIVERT_SDK "${ROOT_DIR}/build/helpers/src/windivert/WinDivert-2.2.2-A")
+add_executable(openair_divert "${ROOT_DIR}/divert/windows.c")
+target_include_directories(openair_divert PRIVATE "${WINDIVERT_SDK}/include")
+target_link_libraries(openair_divert PRIVATE "${WINDIVERT_SDK}/x64/WinDivert.lib" ws2_32)
+set_target_properties(openair_divert PROPERTIES OUTPUT_NAME "openair-divert")
+add_dependencies(${BINARY_NAME} openair_divert)
+install(TARGETS openair_divert RUNTIME DESTINATION "${CMAKE_INSTALL_PREFIX}/bin" COMPONENT Runtime)
 install(DIRECTORY "${HELPERS_DIR}/" DESTINATION "${CMAKE_INSTALL_PREFIX}/bin"
   USE_SOURCE_PERMISSIONS COMPONENT Runtime)

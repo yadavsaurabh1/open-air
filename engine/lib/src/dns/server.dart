@@ -1,3 +1,19 @@
+//    OpenAir
+//    Copyright (C) 2026 Saurabh Kumar Yadav
+//
+//    This program is free software: you can redistribute it and/or modify
+//    it under the terms of the GNU General Public License as published by
+//    the Free Software Foundation, either version 3 of the License, or
+//    (at your option) any later version.
+//
+//    This program is distributed in the hope that it will be useful,
+//    but WITHOUT ANY WARRANTY; without even the implied warranty of
+//    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+//    GNU General Public License for more details.
+//
+//    You should have received a copy of the GNU General Public License
+//    along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
 import 'dart:async';
 import 'dart:io';
 import 'dart:math';
@@ -18,6 +34,10 @@ class DnsServer {
   ServerSocket? _tcp;
   final _cache = <String, (DateTime, Uint8List)>{};
   int answered = 0;
+
+  /// Set when nothing can carry IPv6 (Windows with the tunnel on): IPv6 lookups get an empty
+  /// answer, so programs use IPv4 instead of trying an address that goes nowhere.
+  bool ipv4Only = false;
 
   DnsServer({this.host = '127.0.0.1', required this.port, required this.doh, this.fixer});
 
@@ -61,34 +81,68 @@ class DnsServer {
     );
   }
 
+  /// How long past its TTL an answer is still handed out while a fresh one is fetched. Looking a
+  /// name up again can take a second; the addresses behind it rarely change in that time.
+  static const staleFor = Duration(hours: 6);
+  static const staleTtl = 30;
+
+  final _refreshing = <String>{};
+
   Future<Uint8List> _answer(Uint8List q) async {
     if (q.length < 12) return errorReply(Uint8List(12));
+    if (ipv4Only && _asksIpv6(q)) return errorReply(q, code: 0);
     final key = String.fromCharCodes(q.sublist(2));
     final hit = _cache[key];
-    if (hit != null && hit.$1.isAfter(DateTime.now())) {
+    final now = DateTime.now();
+    if (hit != null && hit.$1.isAfter(now.subtract(staleFor))) {
       final a = Uint8List.fromList(hit.$2);
       a[0] = q[0];
       a[1] = q[1];
-      return a;
+      if (hit.$1.isAfter(now)) return a;
+      if (_refreshing.add(key)) _lookUp(q, key).whenComplete(() => _refreshing.remove(key)).ignore();
+      return _withTtl(a, staleTtl);
     }
     try {
-      var (a, _) = await doh.resolve(q);
-      answered++;
-      if (fixer != null) {
-        try {
-          final (name, type) = question(q);
-          a = await fixer!.fix(a, name, type);
-        } catch (_) {}
-      }
-      final ttls = records(a).map((r) => r.ttl).toList();
-      final ttl = rcode(a) == 3 || ttls.isEmpty ? 30 : min(ttls.reduce(min), 300);
-      if (ttl > 0) {
-        if (_cache.length > 5000) _cache.clear();
-        _cache[key] = (DateTime.now().add(Duration(seconds: ttl)), a);
-      }
-      return a;
+      return await _lookUp(q, key);
     } catch (e) {
       return errorReply(q);
+    }
+  }
+
+  Future<Uint8List> _lookUp(Uint8List q, String key) async {
+    var (a, _) = await doh.resolve(q);
+    answered++;
+    if (fixer != null) {
+      try {
+        final (name, type) = question(q);
+        a = await fixer!.fix(a, name, type);
+      } catch (_) {}
+    }
+    final ttls = records(a).where((r) => r.type != 41).map((r) => r.ttl).toList();
+    final ttl = rcode(a) == 3 || ttls.isEmpty ? 30 : min(ttls.reduce(min), 300);
+    if (ttl > 0 && (rcode(a) == 0 || rcode(a) == 3)) {
+      if (_cache.length > 5000) _cache.clear();
+      _cache[key] = (DateTime.now().add(Duration(seconds: ttl)), a);
+    }
+    return a;
+  }
+
+  static Uint8List _withTtl(Uint8List a, int ttl) {
+    try {
+      for (final r in records(a)) {
+        if (r.type == 41) continue;
+        final at = r.offset - 6;
+        a.setRange(at, at + 4, [ttl >> 24 & 255, ttl >> 16 & 255, ttl >> 8 & 255, ttl & 255]);
+      }
+    } catch (_) {}
+    return a;
+  }
+
+  static bool _asksIpv6(Uint8List q) {
+    try {
+      return question(q).$2 == 28;
+    } catch (_) {
+      return false;
     }
   }
 

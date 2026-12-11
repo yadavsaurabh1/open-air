@@ -1,3 +1,19 @@
+//    OpenAir
+//    Copyright (C) 2026 Saurabh Kumar Yadav
+//
+//    This program is free software: you can redistribute it and/or modify
+//    it under the terms of the GNU General Public License as published by
+//    the Free Software Foundation, either version 3 of the License, or
+//    (at your option) any later version.
+//
+//    This program is distributed in the hope that it will be useful,
+//    but WITHOUT ANY WARRANTY; without even the implied warranty of
+//    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+//    GNU General Public License for more details.
+//
+//    You should have received a copy of the GNU General Public License
+//    along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
 import 'dart:convert';
 import 'dart:io';
 
@@ -80,6 +96,8 @@ class Backup {
 }
 
 bool _isRoot() => Process.runSync('id', ['-u']).stdout.toString().trim() == '0';
+
+bool runningAsRoot() => !Platform.isWindows && _isRoot();
 
 Future<String> run(String exe, List<String> args) async {
   final r = await Process.run(exe, args);
@@ -229,12 +247,10 @@ $t=Add-Type -MemberDefinition $s -Name W -Namespace I -PassThru; $t::InternetSet
     Log.add('system', port != null ? 'system proxy -> 127.0.0.1:$port' : 'system proxy restored');
   }
 
-  /// Changing adapter DNS needs admin: one UAC prompt per change.
-  Future<void> _elevated(String command) => run('powershell', [
-    '-NoProfile',
-    '-Command',
-    "Start-Process powershell -Verb RunAs -Wait -WindowStyle Hidden -ArgumentList '-NoProfile','-Command',\"$command\"",
-  ]);
+  /// Changing adapter DNS needs admin, which the engine has as the background service.
+  /// Stop makes a failed change exit non-zero, so it is reported instead of logged as done.
+  Future<void> _elevated(String command) =>
+      run('powershell', ['-NoProfile', '-NonInteractive', '-Command', "\$ErrorActionPreference = 'Stop'; $command"]);
 
   @override
   Future<void> setDns(bool on) async {
@@ -274,6 +290,24 @@ $t=Add-Type -MemberDefinition $s -Name W -Namespace I -PassThru; $t::InternetSet
     final m = backup.read();
     if (m.containsKey('dns')) await setDns(false);
     if (m.containsKey('proxy')) await setProxy(null, const []);
+  }
+
+  /// The IPv4 address of the adapter that reaches the internet, ignoring a TUN on top of it
+  /// (a TUN's default route has no next hop).
+  Future<String?> physicalAddress() async {
+    try {
+      final ip = await run('powershell', [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        r"$r = Get-NetRoute -DestinationPrefix 0.0.0.0/0 -ErrorAction SilentlyContinue | ? { $_.NextHop -ne '0.0.0.0' } | "
+            r"Sort-Object { $_.RouteMetric + $_.InterfaceMetric } | Select-Object -First 1; "
+            r"if ($r) { (Get-NetIPAddress -InterfaceIndex $r.ifIndex -AddressFamily IPv4 | Select-Object -First 1).IPAddress }",
+      ]);
+      return InternetAddress.tryParse(ip.trim())?.address;
+    } catch (_) {
+      return null;
+    }
   }
 }
 

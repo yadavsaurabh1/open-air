@@ -7,11 +7,14 @@ OpenAir runs these programs, uses these libraries, or learned from these project
 | Project | Author | License | Used for |
 | --- | --- | --- | --- |
 | [ByeDPI](https://github.com/hufrea/byedpi) | hufrea | MIT | `ciadpi`, the split proxy behind Unblock |
+| [WinDivert](https://github.com/basil00/WinDivert) | Basil (reqrypt.org) | LGPL-3.0 / GPL-3.0 | The signed driver `openair-divert` uses to disguise connections at the packet level on Windows |
 | [Xray-core](https://github.com/XTLS/Xray-core) | Project X (XTLS) | MPL-2.0 | The WireGuard client, and the finalmask noise that disguises WARP |
 | [hev-socks5-tunnel](https://github.com/heiher/hev-socks5-tunnel) | heiher | MIT | Turns the Android VPN into SOCKS connections |
 | [Wintun](https://www.wintun.net) | WireGuard LLC | Prebuilt binaries license | The network adapter Xray uses for system-wide WARP on Windows |
 
 These programs are downloaded or built by `tools/fetch_helpers.sh` and `tools/fetch_helpers.ps1`, then shipped unchanged next to the app. Their source and licenses are at the links above.
+
+`openair-divert` is OpenAir's own program (source in `divert/`). On Windows it links the WinDivert library above; on Linux it uses the kernel's NFQUEUE, and on macOS it runs as a small proxy, with no other libraries.
 
 ## Services
 

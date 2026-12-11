@@ -1,3 +1,19 @@
+//    OpenAir
+//    Copyright (C) 2026 Saurabh Kumar Yadav
+//
+//    This program is free software: you can redistribute it and/or modify
+//    it under the terms of the GNU General Public License as published by
+//    the Free Software Foundation, either version 3 of the License, or
+//    (at your option) any later version.
+//
+//    This program is distributed in the hope that it will be useful,
+//    but WITHOUT ANY WARRANTY; without even the implied warranty of
+//    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+//    GNU General Public License for more details.
+//
+//    You should have received a copy of the GNU General Public License
+//    along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
 import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -69,6 +85,13 @@ const credits = [
     'Prebuilt binaries license',
     'The network adapter behind system-wide WARP on Windows.',
     'https://www.wintun.net',
+  ),
+  Credit(
+    'WinDivert',
+    'Basil (reqrypt.org)',
+    'LGPL-3.0 / GPL-3.0',
+    'The signed driver OpenAir\'s own openair-divert uses to disguise connections on Windows.',
+    'https://github.com/basil00/WinDivert',
   ),
   Credit(
     'WireGuard',

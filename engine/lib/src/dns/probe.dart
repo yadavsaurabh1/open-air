@@ -1,5 +1,25 @@
+//    OpenAir
+//    Copyright (C) 2026 Saurabh Kumar Yadav
+//
+//    This program is free software: you can redistribute it and/or modify
+//    it under the terms of the GNU General Public License as published by
+//    the Free Software Foundation, either version 3 of the License, or
+//    (at your option) any later version.
+//
+//    This program is distributed in the hope that it will be useful,
+//    but WITHOUT ANY WARRANTY; without even the implied warranty of
+//    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+//    GNU General Public License for more details.
+//
+//    You should have received a copy of the GNU General Public License
+//    along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
 import 'dart:async';
 import 'dart:io';
+
+/// When set, test connections leave from this local address. Windows needs it while a TUN has the
+/// default route: through the TUN a filter's reset arrives as an ordinary close.
+InternetAddress? directSource;
 
 /// Outcome of a TLS handshake attempt: ok, alert (the server answered but refused), reset (a
 /// filter cut the connection), timeout, refused, error.
@@ -13,7 +33,7 @@ Future<String> handshake(
 }) async {
   Socket? raw;
   try {
-    raw = via ?? await Socket.connect(ip, port, timeout: timeout);
+    raw = via ?? await Socket.connect(ip, port, sourceAddress: directSource, timeout: timeout);
     final s = await SecureSocket.secure(raw, host: sni, onBadCertificate: verify ? null : (_) => true).timeout(timeout);
     s.destroy();
     return 'ok';
@@ -28,6 +48,8 @@ String classify(Object e) {
   if (s.contains('reset') || s.contains('errno = 54') || s.contains('errno = 104') || s.contains('errno = 10054')) {
     return 'reset';
   }
+  // how Windows reports a reset in mid-handshake; a server that refuses sends a TLS alert instead
+  if (s.contains('terminated during handshake')) return 'reset';
   if (e is TimeoutException || s.contains('timed out')) return 'timeout';
   if (s.contains('refused')) return 'refused';
   if (e is HandshakeException || e is TlsException) return 'alert';
@@ -73,4 +95,10 @@ bool inNet(String ip, String cidr) {
   return (_ipInt(ip) & mask) == (_ipInt(parts[0]) & mask);
 }
 
-bool onCloudflare(String ip) => cloudflareNets.any((n) => inNet(ip, n));
+/// Cloudflare addresses that are not web edges, so no other edge can stand in for them: Spectrum
+/// (one customer's own service and ports, such as Riot chat on 5223), WARP and the time service.
+const cloudflareOwnService = ['172.65.0.0/16', '162.159.192.0/22', '162.159.200.0/24'];
+
+bool ownService(String ip) => cloudflareOwnService.any((n) => inNet(ip, n));
+
+bool onCloudflare(String ip) => cloudflareNets.any((n) => inNet(ip, n)) && !ownService(ip);

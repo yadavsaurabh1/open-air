@@ -1,3 +1,19 @@
+//    OpenAir
+//    Copyright (C) 2026 Saurabh Kumar Yadav
+//
+//    This program is free software: you can redistribute it and/or modify
+//    it under the terms of the GNU General Public License as published by
+//    the Free Software Foundation, either version 3 of the License, or
+//    (at your option) any later version.
+//
+//    This program is distributed in the hope that it will be useful,
+//    but WITHOUT ANY WARRANTY; without even the implied warranty of
+//    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+//    GNU General Public License for more details.
+//
+//    You should have received a copy of the GNU General Public License
+//    along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
 import 'dart:async';
 import 'dart:typed_data';
 
@@ -14,8 +30,9 @@ import 'probe.dart';
 /// every address, and the split proxy gets past that, so the answer is left alone.
 ///
 /// Cloudflare serves every site from every edge, so each Cloudflare range is checked once with an
-/// allowed name, and addresses in a blocked range go to an edge that works. Other addresses are
-/// checked in the background; what that finds fixes the next lookup, never delays this one.
+/// allowed name, and addresses in a blocked range go to an edge that works. That holds for web
+/// edges only, so [onCloudflare] leaves out the ranges that carry one service. Other addresses
+/// are checked in the background; what that finds fixes the next lookup, never delays this one.
 class Fixer {
   final Doh doh;
   bool cloudflareFallback;
@@ -42,9 +59,14 @@ class Fixer {
     '188.114.96.1',
   ];
 
+  // Riot's download CDN answers with Cloudflare or CloudFront addresses by turns, and filters that
+  // block the CloudFront route stall the Riot Client's updates. Any Cloudflare edge serves it.
+  static const _cloudflareOnly = ['riotcdn.net'];
+
   final _ranges = <String, Future<bool>>{};
   Future<String?>? _edge;
   final _blocked = <String, List<String>>{}; // blocked by address -> other addresses of that site
+  final _replaced = <String, bool>{}; // name -> its IPv4 addresses had to be replaced
   final _checked = <String, DateTime>{};
 
   void warmUp() {
@@ -78,10 +100,14 @@ class Fixer {
   }();
 
   Future<Uint8List> fix(Uint8List answer, String name, int qtype) async {
-    if ((qtype != 1 && qtype != 65) || rcode(answer) != 0) return answer;
+    if (rcode(answer) != 0) return answer;
+    if (qtype == 28) return await _ipv6Usable(name) ? answer : errorReply(answer, code: 0);
+    if (qtype != 1 && qtype != 65) return answer;
     final pos = ipv4Positions(answer, qtype);
     final ips = {for (final p in pos) ipString(answer.sublist(p, p + 4))}.toList();
     if (ips.isEmpty) return answer;
+    if (_replaced.length > 20000) _replaced.clear();
+    if (qtype == 1) _replaced[name] = false;
 
     final verdicts = await Future.wait([
       for (final ip in ips)
@@ -89,18 +115,19 @@ class Fixer {
             ? _rangeBlocked(ip).timeout(const Duration(seconds: 2), onTimeout: () => false)
             : Future.value(_blocked.containsKey(ip)),
     ]);
+    final pinned = _cloudflareOnly.any((s) => name == s || name.endsWith('.$s'));
     final bad = {
       for (var i = 0; i < ips.length; i++)
-        if (verdicts[i]) ips[i],
+        if (verdicts[i] || (pinned && !onCloudflare(ips[i]))) ips[i],
     };
     for (final ip in ips) {
-      if (!onCloudflare(ip) && !bad.contains(ip)) _checkLater(ip, name);
+      if (!onCloudflare(ip) && !ownService(ip) && !bad.contains(ip)) _checkLater(ip, name);
     }
     if (bad.isEmpty) return answer;
 
     var good = ips.where((ip) => !bad.contains(ip)).toList();
     if (good.isEmpty) good = {for (final ip in bad) ...?_blocked[ip]}.toList();
-    if (good.isEmpty && cloudflareFallback && bad.every(onCloudflare)) {
+    if (good.isEmpty && cloudflareFallback && (pinned || bad.every(onCloudflare))) {
       final edge = await _cleanEdge();
       if (edge != null) good = [edge];
     }
@@ -111,8 +138,21 @@ class Fixer {
     for (final p in pos) {
       if (!good.contains(ipString(out.sublist(p, p + 4)))) out.setRange(p, p + 4, replacement);
     }
+    if (qtype == 1) _replaced[name] = true;
     Log.add('dns', 'fixed $name -> ${good.join(', ')}');
     return out;
+  }
+
+  /// A site whose IPv4 addresses had to be replaced has its IPv6 ones in the same blocked network,
+  /// and programs try IPv6 first. Answering "no IPv6" sends them to the IPv4 address that works.
+  Future<bool> _ipv6Usable(String name) async {
+    if (!_replaced.containsKey(name)) {
+      try {
+        final (a, _) = await doh.resolve(buildQuery(name));
+        await fix(a, name, 1);
+      } catch (_) {}
+    }
+    return !(_replaced[name] ?? false);
   }
 
   /// In the background: is [ip] blocked by address? If so, look for other addresses of [name].

@@ -1,25 +1,80 @@
+//    OpenAir
+//    Copyright (C) 2026 Saurabh Kumar Yadav
+//
+//    This program is free software: you can redistribute it and/or modify
+//    it under the terms of the GNU General Public License as published by
+//    the Free Software Foundation, either version 3 of the License, or
+//    (at your option) any later version.
+//
+//    This program is distributed in the hope that it will be useful,
+//    but WITHOUT ANY WARRANTY; without even the implied warranty of
+//    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+//    GNU General Public License for more details.
+//
+//    You should have received a copy of the GNU General Public License
+//    along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
 // What the user chose. The engine turns this into running processes and system settings.
 
+import 'dart:io';
+
+/// Ports the campus filter inspects by server name, not only 443. Games talk to their servers on
+/// these too: Riot chat and match 2099/5222/5223/8393-8400, HoYoverse 8088, Nightreign 10901,
+/// Steam 27015-27040. Taken from NetUnblock's port list.
+const divertPorts = <int>[
+  443,
+  2099,
+  5222,
+  5223,
+  8088,
+  10901,
+  8393, 8394, 8395, 8396, 8397, 8398, 8399, 8400,
+  27015, 27016, 27017, 27018, 27019, 27020, 27021, 27022, 27023, 27024, 27025,
+  27026, 27027, 27028, 27029, 27030, 27031, 27032, 27033, 27034, 27035, 27036,
+  27037, 27038, 27039, 27040,
+];
+
+bool _olderDefault(Map<String, dynamic> j) {
+  final v = j['v'] ?? 1, m = j['method'];
+  if (v < 2 && (m == 'tlsrec' || m == 'fake')) return true;
+  return v < 3 && Platform.isMacOS && m == 'tlsrec'; // macOS had no decoy before version 3
+}
+
 class ProxySettings {
+  /// Every platform can send decoys: ByeDPI on Windows, Linux and Android, openair-divert's proxy
+  /// on macOS (ByeDPI can't there).
+  static bool get canFake => true;
+
   bool enabled;
-  String method; // tlsrec | tlsrec_split | tlsrec_disorder | split | disorder | custom
+  String method; // auto | fake | tlsrec | tlsrec_split | tlsrec_disorder | split | disorder | custom
   int position; // byte where the split happens
+  int fakeTtl; // how many hops a decoy travels: past the filter, short of the site
   bool autoRetry; // ByeDPI -A torst: on a reset, reconnect with the same trick
   String customArgs; // used when method == custom
   int port;
 
   ProxySettings({
     this.enabled = true,
-    this.method = 'tlsrec',
+    String? method,
     this.position = 1,
+    this.fakeTtl = 4,
     this.autoRetry = false,
     this.customArgs = '',
     this.port = 1080,
-  });
+  }) : method = method ?? (canFake ? 'auto' : 'tlsrec');
 
   List<String> desyncArgs() {
     final p = '$position';
+    const again = ['-A', 'torst,ssl_err'];
+    const rec = ['-r', '1'];
+    final decoy = ['-f', '-1', '-t', '$fakeTtl'];
     final group = switch (method) {
+      // Send a split TLS record and a decoy together: web servers accept the record split (which
+      // holds up when many connections open at once, like a game starting), chat and game servers
+      // take the decoy. Each later retry repeats it, and the last two drop the record split for the
+      // few servers the decoy alone gets through.
+      'auto' when canFake => [...rec, ...decoy, ...again, ...rec, ...decoy, ...again, ...decoy, ...again, ...decoy],
+      'fake' when canFake => [...decoy, ...again, ...decoy, ...again, ...decoy],
       'tlsrec_split' => ['-r', p, '-s', p],
       'tlsrec_disorder' => ['-r', p, '-d', p],
       'split' => ['-s', p],
@@ -27,22 +82,27 @@ class ProxySettings {
       'custom' => customArgs.trim().split(RegExp(r'\s+')).where((s) => s.isNotEmpty).toList(),
       _ => ['-r', p],
     };
-    return autoRetry ? [...group, '-A', 'torst', ...group] : group;
+    final ownRetries = canFake && (method == 'auto' || method == 'fake');
+    return autoRetry && !ownRetries ? [...group, '-A', 'torst', ...group] : group;
   }
 
   Map<String, dynamic> toJson() => {
     'enabled': enabled,
     'method': method,
     'position': position,
+    'fakeTtl': fakeTtl,
     'autoRetry': autoRetry,
     'customArgs': customArgs,
     'port': port,
+    'v': 3,
   };
 
   factory ProxySettings.fromJson(Map<String, dynamic> j) => ProxySettings(
     enabled: j['enabled'] ?? true,
-    method: j['method'] ?? 'tlsrec',
+    // the default has changed since these were saved: an older default follows it
+    method: _olderDefault(j) ? null : j['method'],
     position: j['position'] ?? 1,
+    fakeTtl: j['fakeTtl'] ?? 4,
     autoRetry: j['autoRetry'] ?? false,
     customArgs: j['customArgs'] ?? '',
     port: j['port'] ?? 1080,

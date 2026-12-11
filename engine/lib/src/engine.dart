@@ -1,3 +1,19 @@
+//    OpenAir
+//    Copyright (C) 2026 Saurabh Kumar Yadav
+//
+//    This program is free software: you can redistribute it and/or modify
+//    it under the terms of the GNU General Public License as published by
+//    the Free Software Foundation, either version 3 of the License, or
+//    (at your option) any later version.
+//
+//    This program is distributed in the hope that it will be useful,
+//    but WITHOUT ANY WARRANTY; without even the implied warranty of
+//    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+//    GNU General Public License for more details.
+//
+//    You should have received a copy of the GNU General Public License
+//    along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -13,6 +29,7 @@ import 'proxy/runner.dart';
 import 'settings.dart';
 import 'socks.dart';
 import 'system/system.dart';
+import 'traffic.dart';
 import 'warp/account.dart';
 import 'warp/handshake.dart';
 import 'warp/noise.dart';
@@ -20,7 +37,7 @@ import 'warp/scanner.dart';
 import 'warp/trace.dart';
 import 'warp/xray.dart';
 
-const engineVersion = '0.2.1';
+const engineVersion = '0.2.6';
 
 /// Owns everything that runs: the split proxy, the DNS fix, WARP, and the system settings that
 /// point the device at them. [apply] makes reality match [settings].
@@ -62,6 +79,12 @@ class Engine {
   List<Map<String, dynamic>> lastScan = [];
   bool scanning = false;
 
+  final traffic = Traffic();
+  Timer? _trafficTimer;
+  DateTime _stateAsked = DateTime(0);
+  int _quietBeats = 0;
+  bool _sampling = false;
+
   Future<void> _queue = Future.value();
   Timer? _monitor;
   int _warpFailures = 0;
@@ -75,6 +98,32 @@ class Engine {
     }
     account = WarpAccount.load(_accountPath);
     exitAccount = WarpAccount.load(_exitPath);
+    _trafficTimer = Timer.periodic(const Duration(seconds: 1), (_) => _sampleTraffic());
+  }
+
+  /// Whatever carries the device's traffic keeps the count: WARP's Xray, the Xray in front of the
+  /// split proxy, or (openair-divert and the split proxy alone keep none) the network adapters themselves.
+  Future<void> _sampleTraffic() async {
+    final u = settings.unblock, w = settings.warp;
+    final (String? source, int port) = switch (null) {
+      _ when warpState == 'on' && _systemWide(w.applyTo) => ('warp', w.port),
+      _ when _front != null && (Platform.isAndroid || unblockTun) => ('front', _frontPort),
+      _ when _divert != null => ('device', 0),
+      _ when proxyState == 'on' && _systemProxyPort == u.proxy.port => ('device', 0),
+      _ when warpState == 'on' => ('warp', w.port),
+      _ => (null, 0),
+    };
+    if (source == null) return traffic.stop();
+    traffic.start();
+    // with no app watching, a slow beat is enough to keep the totals right
+    final watched = DateTime.now().difference(_stateAsked) < const Duration(seconds: 10);
+    if (_sampling || (!watched && ++_quietBeats % 30 != 0)) return;
+    _sampling = true;
+    try {
+      traffic.sample(source, source == 'device' ? await deviceCounters() : await xrayCounters(port + statsPortOffset));
+    } finally {
+      _sampling = false;
+    }
   }
 
   String get _settingsPath => _p('settings.json');
@@ -105,6 +154,7 @@ class Engine {
 
   Future<void> update(Settings next) => _serial(() async {
     settings = next;
+    _divertDeclined = false;
     _save();
     await _apply();
   });
@@ -114,21 +164,79 @@ class Engine {
   /// Android has no proxy setting to point apps at, so there everything goes through the VPN.
   bool _systemWide(String applyTo) => Platform.isAndroid || applyTo == 'system';
 
+  String? _direct;
+  Timer? _addressWatch;
+  String _addresses = '';
+
+  Future<String> _localAddresses() async {
+    final all = await NetworkInterface.list(type: InternetAddressType.IPv4);
+    // without our own TUN, which comes and goes with the settings
+    final mine = all.expand((i) => i.addresses.map((a) => a.address)).where((a) => !a.startsWith('172.19.0.'));
+    return (mine.toList()..sort()).join(',');
+  }
+
+  /// The split proxy is tied to one adapter address, so set things up again when the network changes.
+  void _watchAddresses(bool on) {
+    if (!on) {
+      _addressWatch?.cancel();
+      _addressWatch = null;
+      return;
+    }
+    if (_addressWatch != null) return;
+    _localAddresses().then((a) => _addresses = a);
+    _addressWatch = Timer.periodic(const Duration(seconds: 15), (_) async {
+      final now = await _localAddresses();
+      if (now == _addresses) return;
+      _addresses = now;
+      Log.add('system', 'the network changed, setting up again');
+      unawaited(apply());
+    });
+  }
+
   Future<void> _apply() async {
     final u = settings.unblock, w = settings.warp;
+    final system = this.system;
 
-    // split proxy
-    final wantProxy = u.enabled && u.proxy.enabled;
-    final args = ['-i', '127.0.0.1', '-p', '${u.proxy.port}', ...u.proxy.desyncArgs()];
-    if (!wantProxy || args.join(' ') != _proxyArgs.join(' ')) {
+    // Windows and Linux, whole device: openair-divert disguises every program's connections in the
+    // packet path (WinDivert on Windows, NFQUEUE on Linux). No tunnel, no split proxy and no system
+    // proxy: it works on the real adapter's packets. The DNS fix answers IPv4 only, so the helper's
+    // IPv4 path covers all of it.
+    final divert = _canDivert && u.enabled && u.proxy.enabled && _systemWide(u.applyTo);
+    _direct = null;
+    directSource = null;
+    _watchAddresses(false);
+
+    // split proxy (skipped in divert mode: openair-divert does the splitting at the packet level)
+    final wantProxy = u.enabled && u.proxy.enabled && !divert;
+    // macOS: ByeDPI can't send decoys there, so the decoy methods run openair-divert's own proxy
+    final decoyMethod = u.proxy.method == 'auto' || u.proxy.method == 'fake';
+    final ownProxy = Platform.isMacOS && decoyMethod && File(_bin('openair-divert')).existsSync();
+    final exe = _bin(ownProxy ? 'openair-divert' : 'ciadpi');
+    final args = ownProxy
+        ? [
+            '--listen', '127.0.0.1',
+            '--listen-port', '${u.proxy.port}',
+            '--ttl', '${u.proxy.fakeTtl}',
+            '--fake', 'clean',
+            '--split', u.proxy.method == 'fake' ? '0' : '1',
+            for (final p in divertPorts) ...['--port', '$p'],
+          ]
+        : [
+            '-i',
+            '127.0.0.1',
+            '-p',
+            '${u.proxy.port}',
+            ...(Platform.isMacOS && decoyMethod ? ['-r', '1'] : u.proxy.desyncArgs()),
+          ];
+    if (!wantProxy || [exe, ...args].join(' ') != _proxyArgs.join(' ')) {
       await _proxy?.stop();
       _proxy = null;
       proxyState = 'off';
     }
     if (wantProxy && _proxy == null) {
       proxyState = 'starting';
-      _proxy = Runner('proxy', _bin('ciadpi'), args);
-      _proxyArgs = args;
+      _proxy = Runner('proxy', exe, args);
+      _proxyArgs = [exe, ...args];
       await _proxy!.start();
       final up = await waitForPort(u.proxy.port);
       proxyState = up ? 'on' : 'failed';
@@ -170,8 +278,8 @@ class Engine {
         Log.add('dns', dnsNote);
       }
     }
+    _dns?.ipv4Only = divert;
     await _setSystemDns(_dns != null && _systemWide(u.applyTo));
-    await _applyFront(wantProxy);
 
     final key = jsonEncode([
       w.endpoint,
@@ -204,14 +312,18 @@ class Engine {
       await _startWarp();
     }
 
+    await _applyFront(wantProxy);
+    // WARP on the whole device already tunnels everything, so the packet helper would be redundant
+    await _applyDivert(divert && !(warpState == 'on' && warpTun), u);
+
     // what the whole device goes through; WARP's TUN needs no proxy setting
     int? port;
     var exclude = const <String>[];
     if (warpState == 'on' && _systemWide(w.applyTo)) {
       if (!warpTun) (port, exclude) = (w.port, w.exclude);
-    } else if (_front != null) {
+    } else if (_front != null && Platform.isAndroid) {
       (port, exclude) = (_frontPort, u.exclude);
-    } else if (proxyState == 'on' && _systemWide(u.applyTo)) {
+    } else if (!divert && proxyState == 'on' && _systemWide(u.applyTo)) {
       (port, exclude) = (u.proxy.port, u.exclude);
     }
     await _setSystemProxy(port, u.bypass, Platform.isAndroid ? exclude : const []);
@@ -219,25 +331,127 @@ class Engine {
 
   int get _frontPort => settings.unblock.proxy.port + 1;
 
-  /// Android only: put Xray in front of the split proxy so app traffic gets the DNS fix too.
+  bool unblockTun = false;
+  String unblockTunNote = '';
+
+  Runner? _divert;
+  String _divertKey = '';
+
+  /// Linux: the helper needs root, which means a password prompt. Once that is turned down (or the
+  /// helper fails), Unblock goes back to the split proxy until the settings change.
+  bool _divertDeclined = false;
+
+  bool get _canDivert =>
+      system is WindowsNet ||
+      (system is LinuxNet && !_divertDeclined && File(_bin('openair-divert')).existsSync());
+
+  static String get _pkexec =>
+      ['/usr/bin/pkexec', '/bin/pkexec'].firstWhere((p) => File(p).existsSync(), orElse: () => 'pkexec');
+
+  /// Windows and Linux, whole device: run openair-divert so every program's blocked connections get
+  /// past the filter at the packet level. It needs no port and no proxy setting; it prints
+  /// "openair-divert running" once it catches packets.
+  Future<void> _applyDivert(bool want, UnblockSettings u) async {
+    final key = want ? '${u.proxy.fakeTtl}' : '';
+    if (!want || key != _divertKey || !(_divert?.running ?? true)) {
+      await _divert?.stop();
+      _divert = null;
+    }
+    if (!want) return;
+    if (_divert != null) {
+      proxyState = 'on';
+      proxyNote = 'Disguising every program on this PC';
+      unblockTun = true;
+      return;
+    }
+    final args = [
+      '--ttl', '${u.proxy.fakeTtl}',
+      '--fake', 'clean',
+      '--split', '3',
+      for (final p in divertPorts) ...['--port', '$p'],
+      if (Platform.isLinux) '--watch-stdin',
+    ];
+    final asking = Platform.isLinux && !runningAsRoot();
+    final r = asking
+        ? Runner('proxy', _pkexec, [_bin('openair-divert'), ...args], restart: false)
+        : Runner('proxy', _bin('openair-divert'), args);
+    proxyState = 'starting';
+    proxyNote = asking ? 'Waiting for your password to disguise every program' : 'Starting';
+    final ok = await _divertUp(r, asking ? const Duration(seconds: 90) : const Duration(seconds: 5));
+    if (ok) {
+      _divert = r;
+      _divertKey = key;
+      proxyState = 'on';
+      proxyNote = 'Disguising every program on this PC';
+      unblockTun = true;
+      Log.add('proxy', 'every program on this PC now goes through Unblock');
+      return;
+    }
+    await r.stop();
+    if (Platform.isLinux) {
+      _divertDeclined = true;
+      Log.add('proxy', 'openair-divert did not start, so Unblock uses the system proxy instead');
+      unawaited(apply());
+      return;
+    }
+    proxyState = 'failed';
+    proxyNote = r.lastError ?? 'openair-divert did not start (needs administrator)';
+  }
+
+  // openair-divert opens no port: wait for the line it prints once it catches packets.
+  Future<bool> _divertUp(Runner r, Duration within) async {
+    final ready = Completer<bool>();
+    final sub = r.lines.listen((l) {
+      if (l.startsWith('openair-divert running') && !ready.isCompleted) ready.complete(true);
+    });
+    await r.start();
+    final watch = Timer.periodic(const Duration(milliseconds: 200), (_) {
+      if (!r.running && !ready.isCompleted) ready.complete(false);
+    });
+    final ok = await ready.future.timeout(within, onTimeout: () => false);
+    watch.cancel();
+    await sub.cancel();
+    return ok;
+  }
+
+  /// Android: put Xray in front of the split proxy so app traffic gets the DNS fix too.
+  /// Windows, whole device: the same Xray also takes every program's traffic through a TUN, because
+  /// games and launchers ignore the system proxy. Not while WARP's own TUN has the device.
   Future<void> _applyFront(bool wantProxy) async {
-    final want = Platform.isAndroid && _dns != null && (!wantProxy || proxyState == 'on');
-    final key = jsonEncode([wantProxy, settings.unblock.proxy.port, system.dnsPort]);
+    final u = settings.unblock;
+    final warpHasDevice = warpState == 'on' && warpTun;
+    var tun = _direct != null && proxyState == 'on' && !warpHasDevice;
+    if (tun) {
+      final blocked = await system.tunBlocker(_bin('xray'));
+      unblockTunNote = blocked == null
+          ? ''
+          : '$blocked. Until then only apps that follow the system proxy use Unblock.';
+      tun = blocked == null;
+    } else {
+      unblockTunNote = '';
+    }
+    final want = (Platform.isAndroid && _dns != null && (!wantProxy || proxyState == 'on')) || tun;
+    final key = jsonEncode([wantProxy, u.proxy.port, system.dnsPort, tun, u.exclude]);
     if (!want || key != _frontKey) {
       await _front?.stop();
       _front = null;
+      unblockTun = false;
     }
     if (!want || _front != null) return;
     final cfg = frontConfig(
       port: _frontPort,
       dnsPort: system.dnsPort,
-      proxyPort: wantProxy ? settings.unblock.proxy.port : null,
+      proxyPort: wantProxy ? u.proxy.port : null,
+      tun: tun,
+      exclude: u.exclude,
     );
     final front = Runner('unblock', _bin('xray'), ['run', '-c', writeConfig(dataDir, cfg, 'unblock')]);
     await front.start();
     if (await waitForPort(_frontPort)) {
       _front = front;
       _frontKey = key;
+      unblockTun = tun;
+      if (tun) Log.add('unblock', 'every program on this PC now goes through the split proxy');
     } else {
       await front.stop();
       Log.add('unblock', 'Xray did not start, so the DNS fix only covers what asks it directly');
@@ -661,11 +875,16 @@ class Engine {
 
   // ---------------------------------------------------------------- lifecycle
 
-  Map<String, dynamic> state() => {
+  Map<String, dynamic> state() {
+    _stateAsked = DateTime.now();
+    return _state();
+  }
+
+  Map<String, dynamic> _state() => {
     'version': engineVersion,
     'platform': Platform.operatingSystem,
     'settings': settings.toJson(),
-    'proxy': {'state': proxyState, 'note': proxyNote},
+    'proxy': {'state': proxyState, 'note': proxyNote, 'everyProgram': unblockTun, 'everyProgramNote': unblockTunNote},
     'dns': {'state': dnsState, 'note': dnsNote, 'answered': _dns?.answered ?? 0},
     'warp': {
       'state': warpState,
@@ -683,6 +902,7 @@ class Engine {
       'scan': lastScan,
     },
     'system': {'proxyPort': _systemProxyPort, 'dns': _systemDns, 'note': systemNote},
+    'traffic': traffic.toJson(),
   };
 
   void clearDnsCache() => _dns?.clearCache();
@@ -690,10 +910,13 @@ class Engine {
   /// Stop everything and put the system back.
   Future<void> shutdown() => _serial(() async {
     _monitor?.cancel();
+    _addressWatch?.cancel();
+    _trafficTimer?.cancel();
     await _setSystemProxy(null, settings.unblock.bypass);
     await _setSystemDns(false);
     await _front?.stop();
     await _proxy?.stop();
+    await _divert?.stop();
     await _dns?.stop();
     await _xray?.stop();
     try {

@@ -1,3 +1,19 @@
+//    OpenAir
+//    Copyright (C) 2026 Saurabh Kumar Yadav
+//
+//    This program is free software: you can redistribute it and/or modify
+//    it under the terms of the GNU General Public License as published by
+//    the Free Software Foundation, either version 3 of the License, or
+//    (at your option) any later version.
+//
+//    This program is distributed in the hope that it will be useful,
+//    but WITHOUT ANY WARRANTY; without even the implied warranty of
+//    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+//    GNU General Public License for more details.
+//
+//    You should have received a copy of the GNU General Public License
+//    along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/app_state.dart';
@@ -47,6 +63,24 @@ class OverviewPage extends StatelessWidget {
           ],
         ),
         const SizedBox(height: 6),
+        if (a.traffic case final t?)
+          Section(
+            title: 'Traffic',
+            footer: t['wholeDevice'] == true
+                ? 'Counted on the network adapter, so this is everything the device sends and receives.'
+                : null,
+            children: [
+              Row2(
+                title: 'Speed now',
+                trailing: Text(speedLine(t), style: mono(context, size: 13)),
+              ),
+              Row2(
+                title: 'This session',
+                subtitle: onFor(t),
+                trailing: Text(totalLine(t), style: mono(context, size: 13)),
+              ),
+            ],
+          ),
         const Section(
           title: 'Which one do I need?',
           children: [

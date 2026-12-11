@@ -41,7 +41,7 @@ jobs:
       - name: Build
         run: flutter build macos --release --build-name ${{ needs.version.outputs.name }} --build-number ${{ github.run_number }}
       - name: Check helpers
-        run: ls -l build/macos/Build/Products/Release/OpenAir.app/Contents/Resources/bin/{openair-engine,ciadpi,xray}
+        run: ls -l build/macos/Build/Products/Release/OpenAir.app/Contents/Resources/bin/{openair-engine,openair-divert,ciadpi,xray}
       - name: Make DMG
         run: tools/make_dmg.sh ${{ needs.version.outputs.name }}
       - uses: actions/upload-artifact@v4
@@ -69,7 +69,7 @@ jobs:
         shell: pwsh
         run: |
           $bin = "build\windows\x64\runner\Release\bin"
-          foreach ($f in "openair-engine.exe", "xray.exe", "ciadpi.exe", "wintun.dll") {
+          foreach ($f in "openair-engine.exe", "xray.exe", "ciadpi.exe", "wintun.dll", "openair-divert.exe", "WinDivert.dll", "WinDivert64.sys") {
             if (-not (Test-Path "$bin\$f")) { throw "$f is missing from $bin" }
           }
       - name: Make installer
@@ -102,7 +102,7 @@ jobs:
       - name: Pack
         run: |
           bundle=build/linux/x64/release/bundle
-          ls -l $bundle/bin/{openair-engine,ciadpi,xray}
+          ls -l $bundle/bin/{openair-engine,ciadpi,xray,openair-divert}
           mkdir -p build/dist
           tar -C "$(dirname $bundle)" --transform 's|^bundle|OpenAir|' -czf build/dist/OpenAir-${{ needs.version.outputs.name }}-linux-x64.tar.gz bundle
       - uses: actions/upload-artifact@v4

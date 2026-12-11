@@ -30,11 +30,13 @@ The app is the face. The real work happens in a small engine that the app talks 
 | Platform | Engine | "Whole device" means |
 | --- | --- | --- |
 | macOS | A root LaunchDaemon (`app.openair.engine`). It asks for your admin password once. | System proxy and DNS on every network service |
-| Windows | A scheduled task that runs as administrator at logon. It asks for permission once. | The WinINet system proxy, per user |
-| Linux | A child process of the app | GNOME proxy settings and systemd-resolved |
+| Windows | A scheduled task that runs as administrator at logon. It asks for permission once. | Unblock works on every program's packets through `openair-divert` (WinDivert); WARP uses a system-wide tunnel |
+| Linux | A child process of the app | Unblock works on every program's packets through `openair-divert` (NFQUEUE, started with your password), falling back to GNOME proxy settings; DNS through systemd-resolved |
 | Android | A background isolate in the app | A VPN that hands all traffic to the engine through hev-socks5-tunnel |
 
 On Android there are Quick Settings tiles for both switches, so you don't even have to open the app.
+
+`openair-divert` (source in `divert/`) is OpenAir's own packet-level core. For each new secure connection it sends a decoy that dies a few hops out, past the filter but short of the site, then the real first message in two pieces. On Windows and Linux it catches packets in the network stack, so it covers games and every other program. macOS gives no way to hold a packet back, so there it runs as the split proxy itself and sends the decoy before it writes the real message.
 
 ## Building it yourself
 
@@ -44,7 +46,7 @@ You need Flutter 3.50 or newer, plus git, curl, make and a C compiler. Android a
 flutter build macos      # or windows, linux, apk
 ```
 
-OpenAir leans on three helper programs that aren't checked in: `ciadpi` (ByeDPI), `xray`, and on Android `hev-socks5-tunnel`. The first build on each platform fetches them with `tools/fetch_helpers.sh`, or `tools/fetch_helpers.ps1` on Windows. It keeps them in `build/helpers/<platform>/` or `android/app/src/main/jniLibs/` and reuses them after that. Delete the folder if you want fresh versions.
+`openair-divert` is plain C and builds with the app. OpenAir also leans on helper programs that aren't checked in: `ciadpi` (ByeDPI), `xray`, WinDivert and Wintun on Windows, and `hev-socks5-tunnel` on Android. The first build on each platform fetches them with `tools/fetch_helpers.sh`, or `tools/fetch_helpers.ps1` on Windows. It keeps them in `build/helpers/<platform>/` or `android/app/src/main/jniLibs/` and reuses them after that. Delete the folder if you want fresh versions.
 
 Each build recompiles the engine when its code changes and packs everything into the app:
 

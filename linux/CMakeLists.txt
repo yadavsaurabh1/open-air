@@ -135,7 +135,7 @@ if(NOT EXISTS "${HELPERS_DIR}/xray" OR NOT EXISTS "${HELPERS_DIR}/ciadpi")
   message(STATUS "Fetching ciadpi and xray")
   execute_process(COMMAND sh "${ROOT_DIR}/tools/fetch_helpers.sh" linux RESULT_VARIABLE FETCH_RESULT)
   if(NOT FETCH_RESULT EQUAL 0)
-    message(WARNING "Could not fetch the helpers; run tools/fetch_helpers yourself")
+    message(FATAL_ERROR "Could not fetch ciadpi and xray; see the error above, or run tools/fetch_helpers.sh linux yourself")
   endif()
 endif()
 
@@ -155,3 +155,10 @@ add_custom_target(openair_engine ALL DEPENDS "${ENGINE_EXE}")
 add_dependencies(${BINARY_NAME} openair_engine)
 install(DIRECTORY "${HELPERS_DIR}/" DESTINATION "${CMAKE_INSTALL_PREFIX}/bin"
   USE_SOURCE_PERMISSIONS COMPONENT Runtime)
+
+# openair-divert: Unblock's packet-level half (NFQUEUE), plain C with no libraries beyond libc.
+enable_language(C)
+add_executable(openair_divert "${ROOT_DIR}/divert/linux.c")
+set_target_properties(openair_divert PROPERTIES OUTPUT_NAME "openair-divert" C_STANDARD 11)
+add_dependencies(${BINARY_NAME} openair_divert)
+install(TARGETS openair_divert RUNTIME DESTINATION "${CMAKE_INSTALL_PREFIX}/bin" COMPONENT Runtime)
