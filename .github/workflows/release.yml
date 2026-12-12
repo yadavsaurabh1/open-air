@@ -43,16 +43,11 @@ jobs:
       - name: Check helpers
         run: ls -l build/macos/Build/Products/Release/OpenAir.app/Contents/Resources/bin/{openair-engine,openair-divert,ciadpi,xray}
       - name: Make DMG
-        run: |
-          tools/make_dmg.sh ${{ needs.version.outputs.name }}
-          # what the background service replaces itself with when OpenAir updates
-          tar -C build/macos/Build/Products/Release/OpenAir.app/Contents/Resources -czf build/dist/openair-engine-${{ needs.version.outputs.name }}-macos.tar.gz bin
+        run: tools/make_dmg.sh ${{ needs.version.outputs.name }}
       - uses: actions/upload-artifact@v4
         with:
           name: macos
-          path: |
-            build/dist/*.dmg
-            build/dist/*.tar.gz
+          path: build/dist/*.dmg
 
   windows:
     needs: version
@@ -111,7 +106,6 @@ jobs:
           mkdir -p build/dist
           tar -C "$(dirname $bundle)" --transform 's|^bundle|OpenAir|' -czf build/dist/OpenAir-${{ needs.version.outputs.name }}-linux-x64.tar.gz bundle
           sh tools/make_appimage.sh $bundle build/dist/OpenAir-${{ needs.version.outputs.name }}-linux-x86_64.AppImage
-          tar -C $bundle -czf build/dist/openair-engine-${{ needs.version.outputs.name }}-linux-x64.tar.gz bin
       - uses: actions/upload-artifact@v4
         with:
           name: linux

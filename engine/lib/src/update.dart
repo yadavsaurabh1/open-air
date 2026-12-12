@@ -197,24 +197,26 @@ class Updater {
   }
 
   /// The macOS and Linux service: swap the engine and its helpers in [binDir] for those of release
-  /// [version]. Whoever runs the service (launchd, systemd) starts the new engine once this one exits.
+  /// [version], taken out of the app's own package. That is usually downloaded already, because the
+  /// app updated itself from it a moment ago. Whoever runs the service (launchd, systemd) starts the
+  /// new engine once this one exits.
   Future<void> installEngine(String version, String binDir) async {
-    final kind = Platform.isMacOS ? 'macos-engine' : 'linux-engine';
     final m = await manifest(version);
+    final files = m['files'] as Map? ?? const {};
+    bool here(String kind) => files[kind] != null && File('${_dir.path}/${files[kind]['name']}').existsSync();
+    final kind = Platform.isMacOS ? 'macos' : (here('linux-appimage') ? 'linux-appimage' : 'linux-tar');
     final pack = await download(kind, m);
-    final unpacked = Directory('${_dir.path}/engine-$version');
-    if (unpacked.existsSync()) unpacked.deleteSync(recursive: true);
-    unpacked.createSync(recursive: true);
+    final work = Directory('${_dir.path}/engine-$version');
+    if (work.existsSync()) work.deleteSync(recursive: true);
+    work.createSync(recursive: true);
     try {
-      final tar = await Process.run('tar', ['-xzf', pack.path, '-C', unpacked.path]);
-      if (tar.exitCode != 0) throw StateError('could not unpack $kind: ${'${tar.stderr}'.trim()}');
-      final from = Directory('${unpacked.path}/bin');
-      final exe = '${from.path}/openair-engine';
+      final from = await _unpackBin(kind, pack, work.path);
+      final exe = '$from/openair-engine';
       if (!File(exe).existsSync()) throw StateError('the $kind package has no engine');
       await Process.run('chmod', ['755', exe]);
       final v = await Process.run(exe, ['version']);
       if ('${v.stdout}'.trim() != m['engine']) throw StateError('the new engine did not run');
-      for (final f in from.listSync().whereType<File>()) {
+      for (final f in Directory(from).listSync().whereType<File>()) {
         final name = f.uri.pathSegments.last;
         final tmp = '$binDir/.$name.new';
         f.copySync(tmp);
@@ -222,9 +224,38 @@ class Updater {
         File(tmp).renameSync('$binDir/$name');
       }
     } finally {
-      unpacked.deleteSync(recursive: true);
+      work.deleteSync(recursive: true);
       if (pack.existsSync()) pack.deleteSync();
     }
     Log.add('update', 'engine replaced with ${m['engine']} from OpenAir $version; restarting');
+  }
+
+  /// The package's bin folder, copied or unpacked under [work].
+  static Future<String> _unpackBin(String kind, File pack, String work) async {
+    Future<void> must(String exe, List<String> args, {String? cwd}) async {
+      final r = await Process.run(exe, args, workingDirectory: cwd);
+      if (r.exitCode != 0) throw StateError('could not unpack $kind: $exe ${'${r.stderr}'.trim()}');
+    }
+
+    switch (kind) {
+      case 'macos':
+        final mount = '$work/dmg';
+        Directory(mount).createSync();
+        await must('hdiutil', ['attach', '-nobrowse', '-readonly', '-noautoopen', '-mountpoint', mount, pack.path]);
+        try {
+          await must('ditto', ['$mount/OpenAir.app/Contents/Resources/bin', '$work/bin']);
+        } finally {
+          await Process.run('hdiutil', ['detach', mount, '-quiet']);
+        }
+        return '$work/bin';
+      case 'linux-appimage':
+        // its own runtime unpacks it, without FUSE; it was checked against the signed list already
+        await Process.run('chmod', ['755', pack.path]);
+        await must(pack.path, ['--appimage-extract', 'bin/*'], cwd: work);
+        return '$work/squashfs-root/bin';
+      default:
+        await must('tar', ['-xzf', pack.path, '-C', work, 'OpenAir/bin']);
+        return '$work/OpenAir/bin';
+    }
   }
 }

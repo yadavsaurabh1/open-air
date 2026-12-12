@@ -33,11 +33,9 @@ with open(os.path.join(root, "engine/lib/src/engine.dart")) as f:
 v = re.escape(version)
 kinds = {
     rf"OpenAir-{v}-macos\.dmg": "macos",
-    rf"openair-engine-{v}-macos\.tar\.gz": "macos-engine",
     r"OpenAir-Setup\.exe": "windows",
     rf"OpenAir-{v}-linux-x86_64\.AppImage": "linux-appimage",
     rf"OpenAir-{v}-linux-x64\.tar\.gz": "linux-tar",
-    rf"openair-engine-{v}-linux-x64\.tar\.gz": "linux-engine",
     rf"OpenAir-{v}-android-([\w-]+)\.apk": "android-{}",
 }
 
