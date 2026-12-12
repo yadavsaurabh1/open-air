@@ -20,9 +20,10 @@ import 'dart:math';
 
 import 'package:openair_engine/openair_engine.dart';
 
-/// openair-engine serve   --data DIR --bin DIR [--port N] (--token T | --token-file F)
-/// openair-engine install --from DIR      macOS, as root: install the background service
-/// openair-engine uninstall               macOS, as root: remove it (and restore the network)
+/// openair-engine serve   --data DIR --bin DIR [--port N] (--token T | --token-file F) [--user NAME]
+/// openair-engine install --from DIR [--user NAME]   as root: install the background service
+///                                                   (--user, Linux: the account that may use it)
+/// openair-engine uninstall                          as root: remove it (and restore the network)
 /// openair-engine restore --data DIR      put back system proxy/DNS after a crash
 Future<void> main(List<String> argv) async {
   final cmd = argv.isEmpty ? 'help' : argv.first;
@@ -44,6 +45,7 @@ Future<void> main(List<String> argv) async {
           opt('token') ?? File(opt('token-file')!).readAsStringSync().trim(),
           argv.contains('--verbose'),
           noSystem: argv.contains('--no-system'),
+          user: opt('user'),
         );
       } catch (e, st) {
         failed.writeAsStringSync('$e\n$st');
@@ -51,9 +53,9 @@ Future<void> main(List<String> argv) async {
         exit(1);
       }
     case 'install':
-      await _install(opt('from')!);
+      Platform.isLinux ? await _installLinux(opt('from')!, opt('user')!) : await _install(opt('from')!);
     case 'uninstall':
-      await _uninstall();
+      Platform.isLinux ? await _uninstallLinux() : await _uninstall();
     case 'restore':
       await SystemNet.forPlatform(opt('data')!).restore();
       stdout.writeln('restored');
@@ -62,16 +64,21 @@ Future<void> main(List<String> argv) async {
   }
 }
 
-Future<void> _serve(String data, String bin, int port, String token, bool verbose, {bool noSystem = false}) async {
+Future<void> _serve(
+  String data,
+  String bin,
+  int port,
+  String token,
+  bool verbose, {
+  bool noSystem = false,
+  String? user,
+}) async {
   Log.echo = verbose;
   // --no-system: run everything but leave system settings alone (apps-only use, or testing)
-  final system = noSystem ? NoSystemNet() : SystemNet.forPlatform(data);
+  final system = noSystem ? NoSystemNet() : SystemNet.forPlatform(data, user: user);
   try {
     await system.restore(); // whatever a crashed run left behind
   } catch (_) {}
-  // an AppImage's files sit on a read-only mount that root can't read, so pkexec couldn't start
-  // openair-divert and setcap couldn't mark xray: run the helpers from a copy instead
-  if (Platform.environment['APPIMAGE'] != null) bin = _localCopy(bin, '$data/bin');
   final engine = Engine(dataDir: data, binDir: bin, system: system);
   late Api api;
   var quitting = false;
@@ -88,34 +95,7 @@ Future<void> _serve(String data, String bin, int port, String token, bool verbos
   for (final s in [ProcessSignal.sigint, if (!Platform.isWindows) ProcessSignal.sigterm]) {
     s.watch().listen((_) => quit());
   }
-  // If the app that started us goes away (desktop child mode), stdin closes: clean up.
-  if (Platform.environment['OPENAIR_WATCH_STDIN'] == '1') {
-    stdin.listen((_) {}, onDone: quit);
-  }
-  try {
-    await engine.apply();
-  } finally {
-    engine.ready = true;
-  }
-}
-
-String _localCopy(String from, String to) {
-  Directory(to).createSync(recursive: true);
-  for (final f in Directory(from).listSync().whereType<File>()) {
-    final name = f.uri.pathSegments.last;
-    if (name == 'openair-engine') continue;
-    final copy = File('$to/$name');
-    final when = f.lastModifiedSync();
-    if (copy.existsSync() && copy.lengthSync() == f.lengthSync() && copy.lastModifiedSync() == when) continue;
-    try {
-      f.copySync(copy.path);
-      copy.setLastModifiedSync(when);
-      Process.runSync('chmod', ['755', copy.path]);
-    } catch (e) {
-      Log.add('engine', 'could not copy $name out of the AppImage: $e');
-    }
-  }
-  return to;
+  await engine.apply();
 }
 
 // ---------------------------------------------------------------- macOS background service
@@ -131,11 +111,7 @@ Future<void> _install(String from) async {
     await Process.run('chmod', ['755', '${bin.path}/$name']);
     await Process.run('xattr', ['-dr', 'com.apple.quarantine', '${bin.path}/$name']);
   }
-  final tokenFile = File('$_root/token');
-  if (!tokenFile.existsSync()) {
-    final r = Random.secure();
-    tokenFile.writeAsStringSync(List.generate(32, (_) => r.nextInt(16).toRadixString(16)).join());
-  }
+  final tokenFile = _newToken('$_root/token');
   await Process.run('chown', ['root:staff', tokenFile.path]); // the logged-in user can read it
   await Process.run('chmod', ['640', tokenFile.path]);
   File(_plist).writeAsStringSync('''<?xml version="1.0" encoding="UTF-8"?>
@@ -168,5 +144,92 @@ Future<void> _uninstall() async {
     if (File(p).existsSync()) File(p).deleteSync();
   }
   if (Directory(_root).existsSync()) Directory(_root).deleteSync(recursive: true);
+  stdout.writeln('uninstalled');
+}
+
+File _newToken(String path) {
+  final f = File(path);
+  if (!f.existsSync()) {
+    final r = Random.secure();
+    f.writeAsStringSync(List.generate(32, (_) => r.nextInt(16).toRadixString(16)).join());
+  }
+  return f;
+}
+
+// ---------------------------------------------------------------- Linux background service
+// A systemd service, like tailscaled or warp-svc: DNS, openair-divert and WARP's tunnel need root,
+// so the engine runs as root from root-owned files and the app talks to it over its local API.
+
+const _linuxBin = '/opt/openair/bin';
+const _linuxData = '/var/lib/openair';
+const _unit = '/etc/systemd/system/openair-engine.service';
+
+Future<String> _must(String exe, List<String> args) async {
+  final r = await Process.run(exe, args);
+  if (r.exitCode != 0) throw StateError('$exe ${args.join(' ')}: ${'${r.stderr}'.trim()}');
+  return '${r.stdout}'.trim();
+}
+
+Future<void> _installLinux(String from, String user) async {
+  if (!Directory('/run/systemd/system').existsSync()) throw StateError('the background service needs systemd');
+  if (!RegExp(r'^[A-Za-z0-9_][A-Za-z0-9_.-]*$').hasMatch(user)) throw ArgumentError('bad user name: $user');
+  final home = (await _must('getent', ['passwd', user])).split(':')[5];
+  await Process.run('systemctl', ['stop', 'openair-engine']);
+
+  final bin = Directory(_linuxBin)..createSync(recursive: true);
+  for (final f in Directory(from).listSync().whereType<File>()) {
+    final name = f.uri.pathSegments.last;
+    final tmp = '${bin.path}/.$name.new';
+    f.copySync(tmp);
+    await _must('chown', ['root:root', tmp]);
+    await _must('chmod', ['755', tmp]);
+    File(tmp).renameSync('${bin.path}/$name');
+  }
+
+  // the user may pass through the data folder to read the token, but not list or read the rest
+  Directory(_linuxData).createSync(recursive: true);
+  await _must('chmod', ['711', _linuxData]);
+  final old = Directory('$home/.local/share/app.openair.openair/engine');
+  if (!File('$_linuxData/settings.json').existsSync() && old.existsSync()) {
+    for (final name in ['settings.json', 'warp-account.json', 'warp-account-2.json', 'warp-last.json']) {
+      final f = File('${old.path}/$name');
+      if (!f.existsSync()) continue;
+      f.copySync('$_linuxData/$name');
+      await _must('chmod', ['600', '$_linuxData/$name']);
+    }
+  }
+  final tokenFile = _newToken('$_linuxData/token');
+  await _must('chown', ['$user:root', tokenFile.path]);
+  await _must('chmod', ['600', tokenFile.path]);
+
+  File(_unit).writeAsStringSync('''[Unit]
+Description=OpenAir engine (Unblock, DNS and WARP)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+ExecStart=$_linuxBin/openair-engine serve --data $_linuxData --bin $_linuxBin --token-file $_linuxData/token --user $user
+Restart=always
+RestartSec=2
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
+''');
+  await _must('systemctl', ['daemon-reload']);
+  await _must('systemctl', ['enable', '--now', 'openair-engine']);
+  stdout.writeln('installed');
+}
+
+Future<void> _uninstallLinux() async {
+  await Process.run('systemctl', ['disable', '--now', 'openair-engine']);
+  try {
+    await SystemNet.forPlatform(_linuxData).restore();
+  } catch (_) {}
+  if (File(_unit).existsSync()) File(_unit).deleteSync();
+  await Process.run('systemctl', ['daemon-reload']);
+  for (final d in ['/opt/openair', _linuxData]) {
+    if (Directory(d).existsSync()) Directory(d).deleteSync(recursive: true);
+  }
   stdout.writeln('uninstalled');
 }

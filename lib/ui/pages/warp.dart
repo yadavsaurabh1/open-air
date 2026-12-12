@@ -145,9 +145,7 @@ class WarpPage extends StatelessWidget {
               Row2(
                 title: 'Not system-wide yet',
                 subtitle: systemNote,
-                trailing: a.platform == 'linux'
-                    ? OutlinedButton(onPressed: a.allowSystemWide, child: const Text('Allow'))
-                    : OutlinedButton(onPressed: () => Shell.go(context, Spot.settings), child: const Text('Settings')),
+                trailing: OutlinedButton(onPressed: () => Shell.go(context, Spot.settings), child: const Text('Settings')),
               ),
             if (android || w.applyTo == 'system')
               Row2(

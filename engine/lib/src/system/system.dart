@@ -37,10 +37,11 @@ abstract class SystemNet {
   /// Undo everything this app changed, even after a crash (from the saved backup).
   Future<void> restore();
 
-  static SystemNet forPlatform(String dataDir) {
+  /// [user]: Linux, the account whose desktop proxy settings to change when the engine runs as root.
+  static SystemNet forPlatform(String dataDir, {String? user}) {
     if (Platform.isMacOS) return MacNet(dataDir);
     if (Platform.isWindows) return WindowsNet(dataDir);
-    if (Platform.isLinux) return LinuxNet(dataDir);
+    if (Platform.isLinux) return LinuxNet(dataDir, user: user);
     return NoSystemNet();
   }
 }
@@ -315,19 +316,25 @@ $t=Add-Type -MemberDefinition $s -Name W -Namespace I -PassThru; $t::InternetSet
 
 class LinuxNet implements SystemNet {
   final Backup backup;
-  LinuxNet(String dataDir) : backup = Backup(dataDir);
+  final String? user;
+  LinuxNet(String dataDir, {this.user}) : backup = Backup(dataDir);
 
   @override
-  Future<String?> tunBlocker(String xray) async {
-    if (_isRoot()) return null;
-    final caps = await Process.run('getcap', [xray]);
-    return '${caps.stdout}'.contains('cap_net_admin') ? null : 'System-wide WARP needs network permission for xray';
-  }
+  Future<String?> tunBlocker(String xray) async =>
+      _isRoot() ? null : 'System-wide WARP needs the background service (Settings → Reinstall)';
 
   @override
   int get dnsPort => 5354; // unprivileged; systemd-resolved accepts address:port
 
-  Future<String> _gs(List<String> a) => run('gsettings', a);
+  String? _bus;
+
+  // the service runs as root, but the proxy setting lives in the user's desktop session
+  Future<String> _gs(List<String> a) async {
+    final u = user;
+    if (u == null || !_isRoot()) return run('gsettings', a);
+    _bus ??= 'unix:path=/run/user/${await run('id', ['-u', u])}/bus';
+    return run('runuser', ['-u', u, '--', 'env', 'DBUS_SESSION_BUS_ADDRESS=$_bus', 'gsettings', ...a]);
+  }
 
   @override
   Future<void> setProxy(int? port, List<String> bypass, {List<String> exclude = const []}) async {
@@ -343,12 +350,14 @@ class LinuxNet implements SystemNet {
       await _gs(['set', 'org.gnome.system.proxy', 'ignore-hosts', jsonEncode(bypass).replaceAll('"', "'")]);
       await _gs(['set', 'org.gnome.system.proxy', 'mode', 'manual']);
     } else {
-      final s = backup.take('proxy') as Map?;
+      // taken only once it worked: at boot the user's session may not be there yet
+      final s = backup.read()['proxy'] as Map?;
       if (s != null) {
         await _gs(['set', 'org.gnome.system.proxy.socks', 'host', s['host']]);
         await _gs(['set', 'org.gnome.system.proxy.socks', 'port', s['port']]);
         await _gs(['set', 'org.gnome.system.proxy', 'ignore-hosts', s['ignore']]);
         await _gs(['set', 'org.gnome.system.proxy', 'mode', s['mode']]);
+        backup.take('proxy');
       } else {
         await _gs(['set', 'org.gnome.system.proxy', 'mode', 'none']);
       }
@@ -367,9 +376,10 @@ class LinuxNet implements SystemNet {
     if (link.isEmpty) throw StateError('no default network interface');
     if (on) {
       backup.keep('dnslink', link);
-      await run('pkexec', ['sh', '-c', 'resolvectl dns $link 127.0.0.1:$dnsPort && resolvectl domain $link "~."']);
+      await run('resolvectl', ['--no-ask-password', 'dns', link, '127.0.0.1:$dnsPort']);
+      await run('resolvectl', ['--no-ask-password', 'domain', link, '~.']);
     } else {
-      await run('pkexec', ['resolvectl', 'revert', link]);
+      await run('resolvectl', ['--no-ask-password', 'revert', link]);
     }
     Log.add('system', on ? 'system DNS -> 127.0.0.1:$dnsPort on $link' : 'system DNS restored on $link');
   }

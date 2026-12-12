@@ -18,6 +18,21 @@ static void first_frame_cb(MyApplication* self, FlView* view) {
   gtk_widget_show(gtk_widget_get_toplevel(GTK_WIDGET(view)));
 }
 
+static void queue_resize_all(GtkWidget* widget, gpointer data) {
+  gtk_widget_queue_resize(widget);
+  if (GTK_IS_CONTAINER(widget)) {
+    gtk_container_forall(GTK_CONTAINER(widget), queue_resize_all, nullptr);
+  }
+}
+
+// On Wayland GTK gives a window shown again after hiding a new surface, but
+// only after its children were mapped, so Flutter's view finds no surface to
+// draw on then and waits for its next size allocation, which never comes when
+// the size is unchanged: the window stays black. Allocate it again now.
+static void window_mapped_cb(GtkWidget* window, FlView* view) {
+  queue_resize_all(GTK_WIDGET(view), nullptr);
+}
+
 // Implements GApplication::activate.
 static void my_application_activate(GApplication* application) {
   MyApplication* self = MY_APPLICATION(application);
@@ -62,6 +77,7 @@ static void my_application_activate(GApplication* application) {
   // Requires the view to be realized so we can start rendering.
   g_signal_connect_swapped(view, "first-frame", G_CALLBACK(first_frame_cb),
                            self);
+  g_signal_connect_after(window, "map", G_CALLBACK(window_mapped_cb), view);
   gtk_widget_realize(GTK_WIDGET(view));
 
   fl_register_plugins(FL_PLUGIN_REGISTRY(view));

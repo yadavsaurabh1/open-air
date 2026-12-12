@@ -42,7 +42,7 @@ abstract class EngineHost {
     if (Platform.isMacOS) return MacHost();
     if (Platform.isWindows) return WindowsHost();
     if (Platform.isAndroid) return AndroidHost();
-    return ChildHost();
+    return LinuxHost();
   }
 }
 
@@ -79,25 +79,7 @@ class MacHost extends EngineHost {
   String get _bundled => '${File(Platform.resolvedExecutable).parent.parent.path}/Resources/bin';
 
   @override
-  Future<EngineClient?> connect() async {
-    final tokenFile = File('$_root/token');
-    if (!tokenFile.existsSync()) return null;
-    final client = EngineClient(_local(defaultApiPort), tokenFile.readAsStringSync().trim());
-    for (var i = 0; i < 20; i++) {
-      try {
-        final s = await client.get('/state');
-        if (s['version'] != engineVersion) {
-          client.close();
-          return null;
-        }
-        return client;
-      } catch (_) {
-        await Future.delayed(const Duration(milliseconds: 300));
-      }
-    }
-    client.close();
-    return null;
-  }
+  Future<EngineClient?> connect() => _service('$_root/token');
 
   Future<void> _asAdmin(String shell) async {
     final escaped = shell.replaceAll(r'\', r'\\').replaceAll('"', r'\"');
@@ -118,6 +100,28 @@ class MacHost extends EngineHost {
 
   @override
   Future<void> remove() => _asAdmin('${_q('$_root/bin/openair-engine')} uninstall');
+}
+
+/// The root service's engine, or null when it isn't installed, isn't running or is from another version.
+Future<EngineClient?> _service(String tokenPath) async {
+  final String token;
+  try {
+    token = File(tokenPath).readAsStringSync().trim();
+  } catch (_) {
+    return null;
+  }
+  final client = EngineClient(_local(defaultApiPort), token);
+  for (var i = 0; i < 20; i++) {
+    try {
+      final s = await client.get('/state');
+      if (s['version'] != engineVersion) break;
+      return client;
+    } catch (_) {
+      await Future.delayed(const Duration(milliseconds: 300));
+    }
+  }
+  client.close();
+  return null;
 }
 
 /// Windows: the engine runs elevated (the system-wide WARP tunnel and DNS need it) from a scheduled
@@ -270,51 +274,53 @@ class WindowsHost extends EngineHost {
   }
 }
 
-/// Linux: the engine is a child of the app and stops with it.
-class ChildHost extends EngineHost {
-  Process? _proc;
+/// Linux: the engine runs as a root systemd service, as on macOS: DNS, openair-divert and WARP's
+/// tunnel need root. Installing it asks for the password once, through polkit.
+class LinuxHost extends EngineHost {
+  @override
+  bool get runsInBackground => true;
 
   @override
-  bool get runsInBackground => false;
+  String get setUpLabel => 'Install the background service';
 
   @override
-  Future<EngineClient?> connect() async {
-    final exeDir = File(Platform.resolvedExecutable).parent.path;
-    final bin = '$exeDir${Platform.pathSeparator}bin';
-    final data = '${(await getApplicationSupportDirectory()).path}${Platform.pathSeparator}engine';
-    await Directory(data).create(recursive: true);
-    final token = _token();
-    final port = await _freePort(defaultApiPort);
-    final exe = '$bin${Platform.pathSeparator}openair-engine${Platform.isWindows ? '.exe' : ''}';
-    if (!File(exe).existsSync()) throw EngineError('The engine is missing ($exe). Run tools/fetch_helpers first.');
-    _proc = await Process.start(
-      exe,
-      ['serve', '--data', data, '--bin', bin, '--port', '$port', '--token', token],
-      environment: {'OPENAIR_WATCH_STDIN': '1'},
-    );
-    _proc!.stdout.drain<void>();
-    _proc!.stderr.drain<void>();
-    final client = EngineClient(_local(port), token);
-    for (var i = 0; i < 50; i++) {
-      if (await client.alive()) return client;
-      await Future.delayed(const Duration(milliseconds: 200));
+  Future<EngineClient?> connect() => _service('/var/lib/openair/token');
+
+  Future<void> _asRoot(List<String> args) async {
+    final r = await Process.run('pkexec', args);
+    // 126: the prompt was dismissed or turned down, 127: the password was wrong
+    if (r.exitCode == 126 || r.exitCode == 127) throw EngineError('Cancelled');
+    if (r.exitCode != 0) {
+      final err = '${r.stderr}'.trim().split('\n').last;
+      throw EngineError(err.isEmpty ? 'Setup failed (exit code ${r.exitCode})' : err);
     }
-    throw EngineError('The engine did not start');
   }
 
   @override
-  Future<void> stop() async {
-    final p = _proc;
-    if (p == null) return;
-    await p.stdin.close();
-    await p.exitCode.timeout(
-      const Duration(seconds: 6),
-      onTimeout: () {
-        p.kill();
-        return -1;
-      },
-    );
+  Future<void> setUp() async {
+    var from = '${File(Platform.resolvedExecutable).parent.path}/bin';
+    Directory? staged;
+    // root can't read inside a running AppImage, so hand the installer a copy
+    if (Platform.environment['APPIMAGE'] != null) {
+      staged = Directory('${(await getApplicationSupportDirectory()).path}/setup');
+      if (staged.existsSync()) staged.deleteSync(recursive: true);
+      staged.createSync(recursive: true);
+      for (final f in Directory(from).listSync().whereType<File>()) {
+        f.copySync('${staged.path}/${f.uri.pathSegments.last}');
+      }
+      await Process.run('chmod', ['-R', '755', staged.path]);
+      from = staged.path;
+    }
+    final user = '${(await Process.run('id', ['-un'])).stdout}'.trim();
+    try {
+      await _asRoot(['$from/openair-engine', 'install', '--from', from, '--user', user]);
+    } finally {
+      if (staged != null && staged.existsSync()) staged.deleteSync(recursive: true);
+    }
   }
+
+  @override
+  Future<void> remove() => _asRoot(['/opt/openair/bin/openair-engine', 'uninstall']);
 }
 
 Future<int> _freePort(int preferred) async {

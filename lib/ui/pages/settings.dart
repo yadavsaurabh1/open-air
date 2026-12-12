@@ -87,14 +87,20 @@ class SettingsPage extends StatelessWidget {
             ),
           ],
         ),
-        if (mac || a.platform == 'windows')
+        if (desktop)
           Section(
             title: 'Background service',
-            footer: mac
-                ? 'Installed in /Library/Application Support/OpenAir. It runs as administrator to answer DNS on '
-                      'port 53, change network settings and carry WARP for the whole Mac.'
-                : 'A scheduled task, "OpenAir Engine", that starts at sign-in as administrator. It needs that to '
-                      'change network settings and carry WARP for the whole PC.',
+            footer: switch (a.platform) {
+              'macos' =>
+                'Installed in /Library/Application Support/OpenAir. It runs as administrator to answer DNS on '
+                    'port 53, change network settings and carry WARP for the whole Mac.',
+              'windows' =>
+                'A scheduled task, "OpenAir Engine", that starts at sign-in as administrator. It needs that to '
+                    'change network settings and carry WARP for the whole PC.',
+              _ =>
+                'A systemd service, openair-engine, installed in /opt/openair. It runs as root to change DNS, '
+                    'disguise every program\'s packets and carry WARP for the whole PC.',
+            },
             children: [
               Row2(
                 title: 'Reinstall',

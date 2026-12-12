@@ -19,7 +19,7 @@ import 'dart:io';
 import 'dart:ui' show AppExitResponse;
 
 import 'package:flutter/services.dart';
-import 'package:flutter/widgets.dart' show AppLifecycleListener, WidgetsBinding;
+import 'package:flutter/widgets.dart' show AppLifecycleListener;
 import 'package:launch_at_startup/launch_at_startup.dart';
 import 'package:tray_manager/tray_manager.dart' as tray;
 import 'package:window_manager/window_manager.dart' as win;
@@ -220,13 +220,6 @@ class DesktopShell {
       w.isVisibleInTaskbar = true;
       w.show();
       w.focus();
-      // on Wayland a hidden window comes back with an empty surface, and Flutter only draws when
-      // something changes, so the window would stay black: draw it again a few times as it maps
-      if (Platform.isLinux) {
-        for (final ms in const [0, 50, 150, 400]) {
-          Timer(Duration(milliseconds: ms), WidgetsBinding.instance.scheduleForcedFrame);
-        }
-      }
     }
     app.setWindowVisible(true);
   }

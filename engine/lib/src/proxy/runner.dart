@@ -26,16 +26,13 @@ class Runner {
   final String exe;
   final List<String> args;
 
-  /// Off for a helper started through a password prompt: if it ends, asking again every second
-  /// would only repeat the prompt.
-  final bool restart;
   Process? _p;
   bool _wanted = false;
   int _restarts = 0;
   String? lastError;
   final _lines = StreamController<String>.broadcast();
 
-  Runner(this.name, this.exe, this.args, {this.restart = true});
+  Runner(this.name, this.exe, this.args);
 
   /// What the helper prints, line by line.
   Stream<String> get lines => _lines.stream;
@@ -71,10 +68,6 @@ class Runner {
         if (!_wanted) return;
         lastError = 'exited with code $code';
         Log.add(name, lastError!);
-        if (!restart) {
-          _wanted = false;
-          return;
-        }
         _restarts++;
         await Future.delayed(Duration(seconds: _restarts > 5 ? 10 : 1));
         if (_wanted && _p == null) await _spawn();

@@ -27,8 +27,8 @@ desktop=$data/applications/$id.desktop
 icon=$data/icons/hicolor/512x512/apps/$id.png
 link=$HOME/.local/bin/openair
 
-if pgrep -x openair >/dev/null || pgrep -x openair-engine >/dev/null; then
-  echo "OpenAir is running. Quit it from its tray menu first (that puts your network settings back), then run this again."
+if pgrep -x openair >/dev/null; then
+  echo "OpenAir is running. Quit it from its tray menu first, then run this again."
   exit 1
 fi
 
@@ -38,6 +38,10 @@ refresh() {
 }
 
 if [ "$1" = --uninstall ]; then
+  if [ -x /opt/openair/bin/openair-engine ]; then
+    echo "Removing the background service (asks for your password)..."
+    pkexec /opt/openair/bin/openair-engine uninstall || echo "The service is still installed; run: sudo /opt/openair/bin/openair-engine uninstall"
+  fi
   rm -rf "$dest"
   rm -f "$desktop" "$icon" "${XDG_CONFIG_HOME:-$HOME/.config}/autostart/app.openair.desktop"
   [ -L "$link" ] && rm -f "$link"

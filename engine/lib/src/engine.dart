@@ -37,7 +37,7 @@ import 'warp/scanner.dart';
 import 'warp/trace.dart';
 import 'warp/xray.dart';
 
-const engineVersion = '0.2.7';
+const engineVersion = '0.2.8';
 
 /// Owns everything that runs: the split proxy, the DNS fix, WARP, and the system settings that
 /// point the device at them. [apply] makes reality match [settings].
@@ -68,8 +68,6 @@ class Engine {
   bool _systemDns = false;
 
   // what the app shows
-  /// The first apply after starting is done, password prompts included.
-  bool ready = false;
   String proxyState = 'off', proxyNote = '';
   String dnsState = 'off', dnsNote = '';
   String warpState = 'off', warpNote = '';
@@ -339,16 +337,13 @@ class Engine {
   Runner? _divert;
   String _divertKey = '';
 
-  /// Linux: the helper needs root, which means a password prompt. Once that is turned down (or the
-  /// helper fails), Unblock goes back to the split proxy until the settings change.
+  /// Linux: once the helper fails, Unblock goes back to the split proxy until the settings change.
   bool _divertDeclined = false;
 
+  // on Linux it needs root, which the engine has when it runs as the background service
   bool get _canDivert =>
       system is WindowsNet ||
-      (system is LinuxNet && !_divertDeclined && File(_bin('openair-divert')).existsSync());
-
-  static String get _pkexec =>
-      ['/usr/bin/pkexec', '/bin/pkexec'].firstWhere((p) => File(p).existsSync(), orElse: () => 'pkexec');
+      (system is LinuxNet && !_divertDeclined && runningAsRoot() && File(_bin('openair-divert')).existsSync());
 
   /// Windows and Linux, whole device: run openair-divert so every program's blocked connections get
   /// past the filter at the packet level. It needs no port and no proxy setting; it prints
@@ -373,13 +368,10 @@ class Engine {
       for (final p in divertPorts) ...['--port', '$p'],
       if (Platform.isLinux) '--watch-stdin',
     ];
-    final asking = Platform.isLinux && !runningAsRoot();
-    final r = asking
-        ? Runner('proxy', _pkexec, [_bin('openair-divert'), ...args], restart: false)
-        : Runner('proxy', _bin('openair-divert'), args);
+    final r = Runner('proxy', _bin('openair-divert'), args);
     proxyState = 'starting';
-    proxyNote = asking ? 'Waiting for your password to disguise every program' : 'Starting';
-    final ok = await _divertUp(r, asking ? const Duration(seconds: 90) : const Duration(seconds: 5));
+    proxyNote = 'Starting';
+    final ok = await _divertUp(r, const Duration(seconds: 5));
     if (ok) {
       _divert = r;
       _divertKey = key;
@@ -894,8 +886,6 @@ class Engine {
   Map<String, dynamic> _state() => {
     'version': engineVersion,
     'platform': Platform.operatingSystem,
-    'ready': ready,
-    'bin': binDir,
     'settings': settings.toJson(),
     'proxy': {'state': proxyState, 'note': proxyNote, 'everyProgram': unblockTun, 'everyProgramNote': unblockTunNote},
     'dns': {'state': dnsState, 'note': dnsNote, 'answered': _dns?.answered ?? 0},
