@@ -19,7 +19,7 @@ import 'dart:io';
 import 'dart:ui' show AppExitResponse;
 
 import 'package:flutter/services.dart';
-import 'package:flutter/widgets.dart' show AppLifecycleListener;
+import 'package:flutter/widgets.dart' show AppLifecycleListener, WidgetsBinding;
 import 'package:launch_at_startup/launch_at_startup.dart';
 import 'package:tray_manager/tray_manager.dart' as tray;
 import 'package:window_manager/window_manager.dart' as win;
@@ -48,6 +48,7 @@ class DesktopShell {
   late final tray.MenuItem _status, _unblock, _warp, _reconnect, _login;
   final _items = <tray.MenuItem>[];
   String _iconKey = '';
+  String _menuKey = '';
   bool _quitting = false;
 
   DesktopShell(this.app);
@@ -94,11 +95,9 @@ class DesktopShell {
       );
     } else {
       // a second launch of OpenAir asks this one to show itself
-      if (Platform.isWindows) {
-        const MethodChannel('openair/windows').setMethodCallHandler((call) async {
-          if (call.method == 'show') await show();
-        });
-      }
+      MethodChannel(Platform.isWindows ? 'openair/windows' : 'openair/linux').setMethodCallHandler((call) async {
+        if (call.method == 'show') await show();
+      });
       w.addListener((e) {
         if (e is win.WindowCloseRequestedEvent && !_quitting) {
           e.request.cancel();
@@ -202,6 +201,13 @@ class DesktopShell {
     _unblock.isEnabled = ready;
     _warp.isEnabled = ready;
     _reconnect.isEnabled = ready && app.settings.warp.enabled;
+    // the Linux tray host keeps its own copy of the menu and only fetches it again when the whole
+    // menu is handed over, so changed labels and ticks would never show
+    final menuKey = '$line ${app.settings.unblock.enabled} ${app.settings.warp.enabled} ${app.prefs.startAtLogin} $ready';
+    if (Platform.isLinux && menuKey != _menuKey) {
+      _menuKey = menuKey;
+      icon.setContextMenu(_menu);
+    }
   }
 
   static const _mac = MethodChannel('openair/mac');
@@ -214,6 +220,13 @@ class DesktopShell {
       w.isVisibleInTaskbar = true;
       w.show();
       w.focus();
+      // on Wayland a hidden window comes back with an empty surface, and Flutter only draws when
+      // something changes, so the window would stay black: draw it again a few times as it maps
+      if (Platform.isLinux) {
+        for (final ms in const [0, 50, 150, 400]) {
+          Timer(Duration(milliseconds: ms), WidgetsBinding.instance.scheduleForcedFrame);
+        }
+      }
     }
     app.setWindowVisible(true);
   }
