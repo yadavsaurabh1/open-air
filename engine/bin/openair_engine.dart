@@ -69,6 +69,9 @@ Future<void> _serve(String data, String bin, int port, String token, bool verbos
   try {
     await system.restore(); // whatever a crashed run left behind
   } catch (_) {}
+  // an AppImage's files sit on a read-only mount that root can't read, so pkexec couldn't start
+  // openair-divert and setcap couldn't mark xray: run the helpers from a copy instead
+  if (Platform.environment['APPIMAGE'] != null) bin = _localCopy(bin, '$data/bin');
   final engine = Engine(dataDir: data, binDir: bin, system: system);
   late Api api;
   var quitting = false;
@@ -89,7 +92,30 @@ Future<void> _serve(String data, String bin, int port, String token, bool verbos
   if (Platform.environment['OPENAIR_WATCH_STDIN'] == '1') {
     stdin.listen((_) {}, onDone: quit);
   }
-  await engine.apply();
+  try {
+    await engine.apply();
+  } finally {
+    engine.ready = true;
+  }
+}
+
+String _localCopy(String from, String to) {
+  Directory(to).createSync(recursive: true);
+  for (final f in Directory(from).listSync().whereType<File>()) {
+    final name = f.uri.pathSegments.last;
+    if (name == 'openair-engine') continue;
+    final copy = File('$to/$name');
+    final when = f.lastModifiedSync();
+    if (copy.existsSync() && copy.lengthSync() == f.lengthSync() && copy.lastModifiedSync() == when) continue;
+    try {
+      f.copySync(copy.path);
+      copy.setLastModifiedSync(when);
+      Process.runSync('chmod', ['755', copy.path]);
+    } catch (e) {
+      Log.add('engine', 'could not copy $name out of the AppImage: $e');
+    }
+  }
+  return to;
 }
 
 // ---------------------------------------------------------------- macOS background service

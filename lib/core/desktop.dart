@@ -34,7 +34,8 @@ Future<void> applyLaunchAtLogin(bool on) async {
   if (!isDesktop || !LaunchAtLogin.isSupported()) return;
   final login = LaunchAtLogin.createWithIdAndDisplayName('app.openair', 'OpenAir');
   if (login == null) return;
-  login.setProgram(Platform.resolvedExecutable, const ['--hidden']);
+  // inside an AppImage the executable sits on a mount that changes every run
+  login.setProgram(Platform.environment['APPIMAGE'] ?? Platform.resolvedExecutable, const ['--hidden']);
   on ? login.enable() : login.disable();
   login.dispose();
 }

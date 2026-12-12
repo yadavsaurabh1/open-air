@@ -37,7 +37,7 @@ import 'warp/scanner.dart';
 import 'warp/trace.dart';
 import 'warp/xray.dart';
 
-const engineVersion = '0.2.6';
+const engineVersion = '0.2.7';
 
 /// Owns everything that runs: the split proxy, the DNS fix, WARP, and the system settings that
 /// point the device at them. [apply] makes reality match [settings].
@@ -68,6 +68,8 @@ class Engine {
   bool _systemDns = false;
 
   // what the app shows
+  /// The first apply after starting is done, password prompts included.
+  bool ready = false;
   String proxyState = 'off', proxyNote = '';
   String dnsState = 'off', dnsNote = '';
   String warpState = 'off', warpNote = '';
@@ -892,6 +894,8 @@ class Engine {
   Map<String, dynamic> _state() => {
     'version': engineVersion,
     'platform': Platform.operatingSystem,
+    'ready': ready,
+    'bin': binDir,
     'settings': settings.toJson(),
     'proxy': {'state': proxyState, 'note': proxyNote, 'everyProgram': unblockTun, 'everyProgramNote': unblockTunNote},
     'dns': {'state': dnsState, 'note': dnsNote, 'answered': _dns?.answered ?? 0},

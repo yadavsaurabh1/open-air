@@ -134,6 +134,16 @@ class AppState extends ChangeNotifier {
     });
   }
 
+  /// On Linux the engine asks for the password while it first applies the settings. Waiting for
+  /// that keeps the window from opening on top of the prompt.
+  Future<void> engineSettled({Duration within = const Duration(minutes: 2)}) async {
+    final end = DateTime.now().add(within);
+    while (phase == Phase.ready && raw['ready'] == false && DateTime.now().isBefore(end)) {
+      await Future.delayed(const Duration(milliseconds: 300));
+      await _refresh();
+    }
+  }
+
   void setWindowVisible(bool v) {
     windowVisible = v;
     if (phase == Phase.ready) _schedule();
@@ -214,7 +224,8 @@ class AppState extends ChangeNotifier {
 
   /// Linux: let xray create the system-wide tunnel without running as root.
   Future<void> allowSystemWide() async {
-    final xray = '${File(Platform.resolvedExecutable).parent.path}/bin/xray';
+    final bin = raw['bin'] as String? ?? '${File(Platform.resolvedExecutable).parent.path}/bin';
+    final xray = '$bin/xray';
     final r = await Process.run('pkexec', ['setcap', 'cap_net_admin,cap_net_raw,cap_net_bind_service+ep', xray]);
     if (r.exitCode != 0) return say('Not allowed: ${'${r.stderr}'.trim()}');
     await run('/warp/reconnect', null, 'WARP is reconnecting for the whole device');

@@ -105,10 +105,13 @@ jobs:
           ls -l $bundle/bin/{openair-engine,ciadpi,xray,openair-divert} $bundle/{install.sh,openair.png,app.openair.openair.desktop}
           mkdir -p build/dist
           tar -C "$(dirname $bundle)" --transform 's|^bundle|OpenAir|' -czf build/dist/OpenAir-${{ needs.version.outputs.name }}-linux-x64.tar.gz bundle
+          sh tools/make_appimage.sh $bundle build/dist/OpenAir-${{ needs.version.outputs.name }}-linux-x86_64.AppImage
       - uses: actions/upload-artifact@v4
         with:
           name: linux
-          path: build/dist/*.tar.gz
+          path: |
+            build/dist/*.tar.gz
+            build/dist/*.AppImage
 
   android:
     needs: version

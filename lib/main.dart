@@ -31,6 +31,7 @@ Future<void> main(List<String> args) async {
   final app = AppState(EngineHost.forPlatform());
   await app.start();
   if (Platform.isAndroid) AndroidTiles(app).start();
+  if (Platform.isLinux) await app.engineSettled();
   if (isDesktop) {
     await DesktopShell(app).start(hidden: args.contains('--hidden') && app.prefs.startHidden);
     await applyLaunchAtLogin(app.prefs.startAtLogin && !kDebugMode);
