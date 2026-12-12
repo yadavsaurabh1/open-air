@@ -134,6 +134,8 @@ const credits = [
   ),
 ];
 
+const privacyPolicy = 'https://github.com/yadavsaurabh1/open-air/blob/main/PRIVACY.md';
+
 class AboutPage extends StatelessWidget {
   const AboutPage({super.key});
 
@@ -163,20 +165,25 @@ class AboutPage extends StatelessWidget {
         ),
         Section(
           title: 'Updates',
-          footer:
-              'Bigger updates (1.1, 2.0) always ask first. Every update must carry OpenAir\'s signature '
-              'before it is used.',
+          footer: fromPlay
+              ? null
+              : 'Bigger updates (1.1, 2.0) always ask first. Every update must carry OpenAir\'s signature '
+                    'before it is used.',
           children: [
             Row2(
               title: appVersion.isEmpty ? 'Development build' : 'OpenAir $appVersion',
-              subtitle: a.installing
+              subtitle: fromPlay
+                  ? 'Updated through Google Play'
+                  : a.installing
                   ? a.installLine
                   : v != null
                   ? 'OpenAir $v is available'
                   : note.isNotEmpty
                   ? note
                   : 'Up to date',
-              trailing: v != null
+              trailing: fromPlay
+                  ? null
+                  : v != null
                   ? FilledButton(
                       onPressed: a.installing ? null : a.installUpdate,
                       child: Text(Platform.isAndroid ? 'Download' : 'Update'),
@@ -209,6 +216,17 @@ class AboutPage extends StatelessWidget {
                 trailing: Icon(Icons.open_in_new, size: 15, color: p.muted),
                 onTap: () => launchUrl(Uri.parse(c.url)),
               ),
+          ],
+        ),
+        Section(
+          title: 'Privacy',
+          children: [
+            Row2(
+              title: 'Privacy policy',
+              subtitle: 'No accounts, ads or tracking. Nothing about you is sent to the developer.',
+              trailing: Icon(Icons.open_in_new, size: 15, color: p.muted),
+              onTap: () => launchUrl(Uri.parse(privacyPolicy)),
+            ),
           ],
         ),
         Align(

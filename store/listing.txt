@@ -1,0 +1,24 @@
+SHORT DESCRIPTION
+Opens the sites your network blocks. No account, no ads, no tracking.
+
+FULL DESCRIPTION
+OpenAir gets you to the websites and apps your Wi-Fi blocks, on college, hostel and public networks that filter sites by name.
+
+What it does
+• Unblock: most network filters read the site name at the start of each secure connection. OpenAir splits that first packet so the filter can't read it. Your traffic then goes straight to the site, not through any OpenAir server.
+• DNS fix: looks addresses up over encrypted DNS and swaps addresses the network blocks for ones that work.
+• WARP: for anything Unblock can't open, turn on WARP to send your traffic through Cloudflare's free WARP network. OpenAir sets it up for you, finds a WARP server your network lets through, and can disguise the connection when the network blocks WARP itself.
+• Site check: type a site and see whether it opens directly, with Unblock and with WARP.
+• Excluded apps: keep apps you choose, like your bank's, on your normal connection.
+• Quick Settings tiles: turn Unblock and WARP on or off from the notification shade.
+
+Private
+OpenAir has no accounts, ads, analytics or tracking. Nothing about you is sent to the developer, and there is no OpenAir server. Your settings stay on your phone.
+
+About the VPN permission
+OpenAir uses Android's VPN service to pass your phone's traffic through the unblocking engine running on the phone itself. Unblock doesn't send your traffic to any remote server. WARP, when you turn it on, sends it through Cloudflare.
+
+Free and open source
+OpenAir is free software under the GNU GPL v3. The source code is at github.com/yadavsaurabh1/open-air. It also runs on Windows, macOS and Linux.
+
+OpenAir is an independent project, not affiliated with or endorsed by Cloudflare. WARP is a Cloudflare service, and Cloudflare's terms apply to it.

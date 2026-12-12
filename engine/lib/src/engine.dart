@@ -95,7 +95,7 @@ class Engine {
   /// Runs as the macOS or Linux service from its own root-owned folder, so it may replace its files.
   final bool selfUpdate;
 
-  Engine({required this.dataDir, required this.binDir, required this.system, this.exeFor, this.selfUpdate = false})
+  Engine({required this.dataDir, required this.binDir, required this.system, this.exeFor, this.selfUpdate = false, bool checkUpdates = true})
     : settings = Settings(),
       updater = Updater(dataDir, base: Platform.environment['OPENAIR_UPDATE_BASE']) {
     final f = File(_settingsPath);
@@ -107,7 +107,7 @@ class Engine {
     account = WarpAccount.load(_accountPath);
     exitAccount = WarpAccount.load(_exitPath);
     _trafficTimer = Timer.periodic(const Duration(seconds: 1), (_) => _sampleTraffic());
-    updater.start();
+    if (checkUpdates) updater.start();
   }
 
   /// Whatever carries the device's traffic keeps the count: WARP's Xray, the Xray in front of the

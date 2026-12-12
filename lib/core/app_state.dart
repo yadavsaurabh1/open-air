@@ -199,7 +199,7 @@ class AppState extends ChangeNotifier {
   /// The newest release, when it is newer than this copy.
   String? get newVersion {
     final v = update['latest'] as String?;
-    return v != null && appVersion.isNotEmpty && isNewer(v, appVersion) ? v : null;
+    return v != null && updatesItself && isNewer(v, appVersion) ? v : null;
   }
 
   // Android can't install by itself, so there every update asks. So does one that was installed
@@ -223,7 +223,7 @@ class AppState extends ChangeNotifier {
   /// The opening check: a few seconds at most, so an unreachable GitHub doesn't hold the app. A small
   /// update that is already downloaded goes in right away.
   Future<void> _checkOnOpen() async {
-    if (appVersion.isEmpty) return;
+    if (!updatesItself) return;
     startLine = 'Checking for updates…';
     notifyListeners();
     try {
@@ -264,6 +264,7 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> checkForUpdate() async {
+    if (!updatesItself) return;
     try {
       await _client!.post('/update/check', null, const Duration(seconds: 20));
       await _refresh();

@@ -396,6 +396,7 @@ Future<void> androidEngineMain(List<Object> args) async {
     binDir: lib,
     system: AndroidNet(AndroidHost.channel),
     exeFor: (name) => '$lib/lib$name.so',
+    checkUpdates: !fromPlay,
   );
   final api = Api(engine, token: token, port: port);
   await api.start();

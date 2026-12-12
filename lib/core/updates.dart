@@ -20,6 +20,11 @@ import 'dart:io';
 /// which never updates itself.
 const appVersion = String.fromEnvironment('OPENAIR_VERSION');
 
+/// The Google Play build (--dart-define=OPENAIR_STORE=play): Play updates it, so it never looks at GitHub.
+const fromPlay = String.fromEnvironment('OPENAIR_STORE') == 'play';
+
+const updatesItself = appVersion != '' && !fromPlay;
+
 /// 1.2.3 -> 1.2.4 only changes the last number: a small fix that installs by itself. Anything
 /// bigger asks first.
 bool isSmallUpdate(String to, String from) {
