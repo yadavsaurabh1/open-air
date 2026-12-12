@@ -154,7 +154,7 @@ static int nftUp(void) {
              "table inet " TABLE " {\n"
              "  chain post {\n"
              "    type filter hook postrouting priority mangle; policy accept;\n"
-             "    oifname \"lo\" return\n"
+             "    meta oiftype != ether return\n"
              "    meta mark & %s == %s return\n"
              "    tcp dport { %s } ct original packets 1-6 queue num %s bypass\n"
              "  }\n"
@@ -171,9 +171,14 @@ static int iptablesUp(const char *tool) {
     snprintf(queue, sizeof(queue), "%d", g_queue);
     char *create[] = {(char *)tool, "-w", "-t", "mangle", "-N", CHAIN, NULL};
     if (run(create, NULL) != 0) return 0;
-    char *lo[] = {(char *)tool, "-w", "-t", "mangle", "-A", CHAIN, "-o", "lo", "-j", "RETURN", NULL};
+    // a decoy sent into a VPN's tunnel would arrive as real data, so only physical links are touched
+    const char *skip[] = {"lo", "tun+", "wg+", "tailscale+", "ppp+", "zt+"};
+    for (unsigned i = 0; i < sizeof(skip) / sizeof(*skip); i++) {
+        char *rule[] = {(char *)tool, "-w", "-t", "mangle", "-A", CHAIN, "-o", (char *)skip[i], "-j", "RETURN", NULL};
+        if (run(rule, NULL) != 0) return 0;
+    }
     char *own[] = {(char *)tool, "-w", "-t", "mangle", "-A", CHAIN, "-m", "mark", "--mark", mark, "-j", "RETURN", NULL};
-    if (run(lo, NULL) != 0 || run(own, NULL) != 0) return 0;
+    if (run(own, NULL) != 0) return 0;
     for (int at = 0; at < opt.nports;) {
         char ports[256];
         at = portList(ports, sizeof(ports), ":", ",", at, 15);

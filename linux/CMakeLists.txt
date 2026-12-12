@@ -162,3 +162,8 @@ add_executable(openair_divert "${ROOT_DIR}/divert/linux.c")
 set_target_properties(openair_divert PROPERTIES OUTPUT_NAME "openair-divert" C_STANDARD 11)
 add_dependencies(${BINARY_NAME} openair_divert)
 install(TARGETS openair_divert RUNTIME DESTINATION "${CMAKE_INSTALL_PREFIX}/bin" COMPONENT Runtime)
+
+# install.sh puts the bundle in ~/.local/opt/openair and adds the launcher and icon to the app menu
+install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/packaging/app.openair.openair.desktop" "${ROOT_DIR}/assets/icon/openair.png"
+  DESTINATION "${CMAKE_INSTALL_PREFIX}" COMPONENT Runtime)
+install(PROGRAMS "${CMAKE_CURRENT_SOURCE_DIR}/packaging/install.sh" DESTINATION "${CMAKE_INSTALL_PREFIX}" COMPONENT Runtime)

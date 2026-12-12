@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=OpenAir
+GenericName=Network Unblocker
+Comment=Get past network filters with a split proxy, private DNS and WARP
+Exec="@EXEC@"
+Icon=app.openair.openair
+Terminal=false
+Categories=Network;
+Keywords=vpn;proxy;warp;dns;unblock;
+StartupWMClass=app.openair.openair
+StartupNotify=true

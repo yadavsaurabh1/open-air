@@ -36,6 +36,8 @@ The app is the face. The real work happens in a small engine that the app talks 
 
 On Android there are Quick Settings tiles for both switches, so you don't even have to open the app.
 
+On Linux, unpack the release and run `./install.sh` from the `OpenAir` folder. It puts the app in `~/.local/opt/openair`, adds it to your app menu and puts `openair` on your PATH, all without root. `./install.sh --uninstall` takes it out again. OpenAir asks for your password through polkit, so your desktop needs a polkit agent running. GNOME and KDE have one built in. On Hyprland, Sway and other bare window managers, start one yourself, for example `/usr/lib/polkit-kde-authentication-agent-1`.
+
 `openair-divert` (source in `divert/`) is OpenAir's own packet-level core. For each new secure connection it sends a decoy that dies a few hops out, past the filter but short of the site, then the real first message in two pieces. On Windows and Linux it catches packets in the network stack, so it covers games and every other program. macOS gives no way to hold a packet back, so there it runs as the split proxy itself and sends the decoy before it writes the real message.
 
 ## Building it yourself

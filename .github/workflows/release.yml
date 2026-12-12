@@ -102,7 +102,7 @@ jobs:
       - name: Pack
         run: |
           bundle=build/linux/x64/release/bundle
-          ls -l $bundle/bin/{openair-engine,ciadpi,xray,openair-divert}
+          ls -l $bundle/bin/{openair-engine,ciadpi,xray,openair-divert} $bundle/{install.sh,openair.png,app.openair.openair.desktop}
           mkdir -p build/dist
           tar -C "$(dirname $bundle)" --transform 's|^bundle|OpenAir|' -czf build/dist/OpenAir-${{ needs.version.outputs.name }}-linux-x64.tar.gz bundle
       - uses: actions/upload-artifact@v4
