@@ -60,6 +60,18 @@ So the DMG, installer or APK you hand someone is complete. They never download a
 
 All the icons, from the app icon to the tray and Android status icons, are drawn by `tools/make_icons.py` from the logo's geometry. It only needs Python 3.
 
+### Releases and updates
+
+Push a tag like `v1.0.1` and the Release workflow builds every platform and publishes them. It also publishes `latest.json`, which lists each package's size and SHA-256, signed with the Ed25519 key in the `OPENAIR_UPDATE_KEY` secret. The public half is built into the engine (`engine/lib/src/update.dart`), so OpenAir won't use an update that doesn't carry that signature.
+
+OpenAir checks for updates when it opens (it waits 5 seconds at most) and every 6 hours after that. The version number decides what happens next:
+
+- A release that changes only the last number (1.0.1 to 1.0.2) installs by itself. It downloads in the background, then goes in once the window is closed or at the next start. Each one is the whole app, so About has a switch to turn this off; then these ask first too.
+- Anything bigger (1.1.0, 2.0.0) asks first: Update, Remind me later, or Skip this version.
+- Android always asks, and Update opens the APK download.
+
+On macOS and Linux, the background service updates its engine from the same signed release, so an update needs no password. Version numbers must go up with every release; a re-pushed tag is never offered as an update.
+
 ### Poking at the engine
 
 The engine is a plain Dart package in `engine/`, and you can run it on its own:

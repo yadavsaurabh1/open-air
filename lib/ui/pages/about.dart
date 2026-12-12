@@ -14,9 +14,13 @@
 //    You should have received a copy of the GNU General Public License
 //    along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
+import 'dart:io';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../../core/app_state.dart';
+import '../../core/updates.dart';
 import '../logo.dart';
 import '../theme.dart';
 import '../widgets.dart';
@@ -136,6 +140,8 @@ class AboutPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = Palette.of(context);
+    final a = AppScope.of(context);
+    final v = a.newVersion, note = '${a.update['note'] ?? ''}';
     return PageBody(
       title: 'About',
       children: [
@@ -154,6 +160,43 @@ class AboutPage extends StatelessWidget {
               ),
             ],
           ),
+        ),
+        Section(
+          title: 'Updates',
+          footer:
+              'Bigger updates (1.1, 2.0) always ask first. Every update must carry OpenAir\'s signature '
+              'before it is used.',
+          children: [
+            Row2(
+              title: appVersion.isEmpty ? 'Development build' : 'OpenAir $appVersion',
+              subtitle: a.installing
+                  ? a.installLine
+                  : v != null
+                  ? 'OpenAir $v is available'
+                  : note.isNotEmpty
+                  ? note
+                  : 'Up to date',
+              trailing: v != null
+                  ? FilledButton(
+                      onPressed: a.installing ? null : a.installUpdate,
+                      child: Text(Platform.isAndroid ? 'Download' : 'Update'),
+                    )
+                  : OutlinedButton(
+                      onPressed: appVersion.isEmpty ? null : a.checkForUpdate,
+                      child: const Text('Check now'),
+                    ),
+            ),
+            if (!Platform.isAndroid)
+              SwitchRow(
+                title: 'Install small updates automatically',
+                subtitle:
+                    'Fixes where only the last number changes, like 1.0.1 to 1.0.2. Each one downloads the whole '
+                    'app${a.updateSize == null ? '' : ', about ${a.updateSize} MB'}, once the window is closed. '
+                    'Off, OpenAir asks first.',
+                value: a.prefs.autoUpdate,
+                onChanged: (v) => a.savePrefs((p) => p.autoUpdate = v),
+              ),
+          ],
         ),
         Section(
           title: 'Built with',

@@ -25,6 +25,7 @@ import 'package:path_provider/path_provider.dart';
 
 import 'android_net.dart';
 import 'client.dart';
+import 'updates.dart';
 
 /// Starts or finds the engine and hands back a client for it.
 abstract class EngineHost {
@@ -35,6 +36,9 @@ abstract class EngineHost {
   Future<void> stop() async {}
   bool get runsInBackground;
   String get setUpLabel => '';
+
+  /// Tells the loader what is going on while [connect] takes long.
+  void Function(String line)? onStatus;
 
   static EngineHost forPlatform() {
     final dev = Platform.environment['OPENAIR_ENGINE'];
@@ -79,7 +83,7 @@ class MacHost extends EngineHost {
   String get _bundled => '${File(Platform.resolvedExecutable).parent.parent.path}/Resources/bin';
 
   @override
-  Future<EngineClient?> connect() => _service('$_root/token');
+  Future<EngineClient?> connect() => _service('$_root/token', this);
 
   Future<void> _asAdmin(String shell) async {
     final escaped = shell.replaceAll(r'\', r'\\').replaceAll('"', r'\"');
@@ -102,8 +106,9 @@ class MacHost extends EngineHost {
   Future<void> remove() => _asAdmin('${_q('$_root/bin/openair-engine')} uninstall');
 }
 
-/// The root service's engine, or null when it isn't installed, isn't running or is from another version.
-Future<EngineClient?> _service(String tokenPath) async {
+/// The root service's engine, or null when it isn't installed, isn't running or is from another
+/// version it can't replace by itself.
+Future<EngineClient?> _service(String tokenPath, EngineHost host) async {
   final String token;
   try {
     token = File(tokenPath).readAsStringSync().trim();
@@ -114,14 +119,34 @@ Future<EngineClient?> _service(String tokenPath) async {
   for (var i = 0; i < 20; i++) {
     try {
       final s = await client.get('/state');
-      if (s['version'] != engineVersion) break;
-      return client;
+      if (s['version'] == engineVersion) return client;
+      if (s['selfUpdate'] == true && appVersion.isNotEmpty && await _updateService(client, host)) return client;
+      break;
     } catch (_) {
       await Future.delayed(const Duration(milliseconds: 300));
     }
   }
   client.close();
   return null;
+}
+
+// OpenAir was updated: the service swaps in the engine from this app's release, after checking its
+// signature, and restarts. No password, unlike installing it again.
+Future<bool> _updateService(EngineClient client, EngineHost host) async {
+  host.onStatus?.call('Updating the background service…');
+  try {
+    await client.post('/update/engine', {'version': appVersion}, const Duration(minutes: 3));
+  } catch (_) {
+    return false;
+  }
+  final until = DateTime.now().add(const Duration(seconds: 60));
+  while (DateTime.now().isBefore(until)) {
+    await Future.delayed(const Duration(milliseconds: 500));
+    try {
+      if ((await client.get('/state'))['version'] == engineVersion) return true;
+    } catch (_) {}
+  }
+  return false;
 }
 
 /// Windows: the engine runs elevated (the system-wide WARP tunnel and DNS need it) from a scheduled
@@ -284,7 +309,7 @@ class LinuxHost extends EngineHost {
   String get setUpLabel => 'Install the background service';
 
   @override
-  Future<EngineClient?> connect() => _service('/var/lib/openair/token');
+  Future<EngineClient?> connect() => _service('/var/lib/openair/token', this);
 
   Future<void> _asRoot(List<String> args) async {
     final r = await Process.run('pkexec', args);

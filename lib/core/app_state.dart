@@ -21,23 +21,39 @@ import 'dart:io';
 import 'package:flutter/widgets.dart';
 import 'package:openair_engine/openair_engine.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import 'client.dart';
 import 'host.dart';
+import 'updates.dart';
 
 class Prefs {
   String theme; // system | light | dark
   bool startAtLogin;
   bool startHidden;
   bool turnOffOnQuit;
+  bool autoUpdate; // small updates install by themselves; off, they ask like bigger ones
+  String skipVersion; // "Skip this version" on the update prompt
+  String triedVersion; // the last update installed: if this copy is still older, it didn't take
 
-  Prefs({this.theme = 'system', this.startAtLogin = true, this.startHidden = true, this.turnOffOnQuit = false});
+  Prefs({
+    this.theme = 'system',
+    this.startAtLogin = true,
+    this.startHidden = true,
+    this.turnOffOnQuit = false,
+    this.autoUpdate = true,
+    this.skipVersion = '',
+    this.triedVersion = '',
+  });
 
   Map<String, dynamic> toJson() => {
     'theme': theme,
     'startAtLogin': startAtLogin,
     'startHidden': startHidden,
     'turnOffOnQuit': turnOffOnQuit,
+    'autoUpdate': autoUpdate,
+    'skipVersion': skipVersion,
+    'triedVersion': triedVersion,
   };
 
   factory Prefs.fromJson(Map<String, dynamic> j) => Prefs(
@@ -45,6 +61,9 @@ class Prefs {
     startAtLogin: j['startAtLogin'] ?? true,
     startHidden: j['startHidden'] ?? true,
     turnOffOnQuit: j['turnOffOnQuit'] ?? false,
+    autoUpdate: j['autoUpdate'] ?? true,
+    skipVersion: j['skipVersion'] ?? '',
+    triedVersion: j['triedVersion'] ?? '',
   );
 }
 
@@ -72,18 +91,26 @@ class AppState extends ChangeNotifier {
   String? toast;
   late File _prefsFile;
 
-  AppState(this.host);
+  AppState(this.host) {
+    host.onStatus = (line) {
+      startLine = line;
+      notifyListeners();
+    };
+  }
 
-  Future<void> start() async {
+  Future<void> loadPrefs() async {
     _prefsFile = File('${(await getApplicationSupportDirectory()).path}/prefs.json');
     try {
       prefs = Prefs.fromJson(jsonDecode(await _prefsFile.readAsString()));
     } catch (_) {}
-    await _connect();
   }
 
-  Future<void> _connect() async {
+  /// What the loader says while [phase] is starting.
+  String startLine = 'Starting…';
+
+  Future<void> start() async {
     phase = Phase.starting;
+    startLine = 'Starting…';
     problem = null;
     notifyListeners();
     try {
@@ -91,8 +118,9 @@ class AppState extends ChangeNotifier {
       if (_client == null) {
         phase = Phase.needsSetup;
       } else {
-        phase = Phase.ready;
         await _refresh();
+        await _checkOnOpen();
+        phase = Phase.ready;
         _schedule();
       }
     } catch (e) {
@@ -108,7 +136,7 @@ class AppState extends ChangeNotifier {
     notifyListeners();
     try {
       await host.setUp();
-      await _connect();
+      await start();
     } catch (e) {
       problem = '$e';
     } finally {
@@ -157,10 +185,140 @@ class AppState extends ChangeNotifier {
         log.removeWhere((l) => (l['t'] as String).compareTo(old) < 0);
       }
       if (problem != null && phase == Phase.ready) problem = null;
+      if (phase == Phase.ready) _watchUpdate();
     } catch (e) {
       problem = 'Lost the engine: $e';
     }
     notifyListeners();
+  }
+
+  // ---------------------------------------------------------------- updates
+
+  Map get update => raw['update'] as Map? ?? const {};
+
+  /// The newest release, when it is newer than this copy.
+  String? get newVersion {
+    final v = update['latest'] as String?;
+    return v != null && appVersion.isNotEmpty && isNewer(v, appVersion) ? v : null;
+  }
+
+  // Android can't install by itself, so there every update asks. So does one that was installed
+  // already but didn't take, rather than restarting over and over.
+  bool _automatic(String v) =>
+      prefs.autoUpdate && !Platform.isAndroid && isSmallUpdate(v, appVersion) && prefs.triedVersion != v;
+
+  /// How much this copy downloads to update, in MB; null before the first check.
+  int? get updateSize {
+    final b = (update['sizes'] as Map?)?[updateKind()] as int?;
+    return b == null ? null : (b / 1e6).ceil();
+  }
+
+  /// The release the update prompt is showing, if any.
+  String? updatePrompt;
+  String? _snoozed;
+  String? _fetching;
+  bool installing = false;
+  String installLine = '';
+
+  /// The opening check: a few seconds at most, so an unreachable GitHub doesn't hold the app. A small
+  /// update that is already downloaded goes in right away.
+  Future<void> _checkOnOpen() async {
+    if (appVersion.isEmpty) return;
+    startLine = 'Checking for updates…';
+    notifyListeners();
+    try {
+      await _client!.post('/update/check', null, const Duration(seconds: 5));
+      await _refresh();
+    } catch (_) {}
+    final v = newVersion;
+    if (v != null && _automatic(v) && update['state'] == 'ready') {
+      startLine = 'Updating to OpenAir $v…';
+      notifyListeners();
+      await installUpdate(hidden: !windowVisible);
+    }
+  }
+
+  void _watchUpdate() {
+    final v = newVersion;
+    if (v == null || installing) return;
+    if (!_automatic(v)) {
+      if (v != prefs.skipVersion && v != _snoozed && updatePrompt == null) updatePrompt = v;
+      return;
+    }
+    // small updates download quietly and go in once the window is closed, or at the next start
+    if (_fetching != v) {
+      _fetching = v;
+      _client?.post('/update/download', {'kind': updateKind()}).catchError((_) => null);
+    } else if (update['state'] == 'ready' && !windowVisible) {
+      installUpdate(hidden: true);
+    }
+  }
+
+  /// The prompt's answer: remind me later (until OpenAir next opens) or skip this version.
+  Future<void> dismissUpdate({required bool skip}) async {
+    final v = updatePrompt;
+    updatePrompt = null;
+    _snoozed = v;
+    if (skip && v != null) await savePrefs((p) => p.skipVersion = v);
+    notifyListeners();
+  }
+
+  Future<void> checkForUpdate() async {
+    try {
+      await _client!.post('/update/check', null, const Duration(seconds: 20));
+      await _refresh();
+      final v = newVersion, note = '${update['note'] ?? ''}';
+      if (v == null) return say(note.isEmpty ? 'OpenAir is up to date' : note);
+      if (!_automatic(v)) {
+        updatePrompt = v;
+        notifyListeners();
+      }
+    } catch (e) {
+      say('$e');
+    }
+  }
+
+  /// Download the newest release through the engine, which checks its signature, put it in place
+  /// and restart into it.
+  Future<void> installUpdate({bool hidden = false}) async {
+    final v = newVersion, c = _client;
+    if (v == null || c == null || installing) return;
+    updatePrompt = null;
+    final kind = updateKind();
+    final files = update['files'] as Map? ?? const {};
+    if (Platform.isAndroid) {
+      final name = files[kind] ?? files['android-universal'];
+      await launchUrl(Uri.parse('${Updater.releases}/download/v$v/$name'), mode: LaunchMode.externalApplication);
+      return;
+    }
+    installing = true;
+    installLine = 'Downloading OpenAir $v…';
+    notifyListeners();
+    try {
+      await c.post('/update/download', {'kind': kind});
+      while (true) {
+        await Future.delayed(const Duration(milliseconds: 400));
+        raw = Map<String, dynamic>.from(await c.get('/state'));
+        final u = update;
+        if (u['state'] == 'ready') break;
+        if (u['state'] == 'failed') throw EngineError('${u['note']}');
+        final total = u['total'] as int? ?? 0;
+        if (total > 0) installLine = 'Downloading OpenAir $v… ${(100 * (u['received'] as int) / total).floor()}%';
+        notifyListeners();
+      }
+      installLine = 'Installing OpenAir $v…';
+      notifyListeners();
+      await savePrefs((p) => p.triedVersion = v);
+      final dir = await Directory.systemTemp.createTemp('openair-update');
+      final file = File('${dir.path}${Platform.pathSeparator}${files[kind]}');
+      await c.download('/update/file?kind=$kind', file);
+      await installAndRestart(kind, file, hidden: hidden);
+      exit(0);
+    } catch (e) {
+      installing = false;
+      installLine = '';
+      say('Could not update: $e');
+    }
   }
 
   void say(String message) {

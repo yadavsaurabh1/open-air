@@ -68,6 +68,27 @@ class Fixer {
   final _blocked = <String, List<String>>{}; // blocked by address -> other addresses of that site
   final _replaced = <String, bool>{}; // name -> its IPv4 addresses had to be replaced
   final _checked = <String, DateTime>{};
+  final _pending = <String>{}; // names whose Cloudflare address is being tried
+  DateTime _since = DateTime.now();
+
+  /// Called when an address turns out to be blocked, so cached answers holding it go.
+  void Function()? onChange;
+
+  /// Still finding out whether [name]'s address works: keep its answer short-lived.
+  bool unsure(String name) => _pending.contains(name);
+
+  /// Drop every verdict and test again: they only hold for the route they were tested on, and
+  /// WARP's tunnel coming or going, or another network, changes that.
+  void forget() {
+    _since = DateTime.now();
+    _ranges.clear();
+    _edge = null;
+    _blocked.clear();
+    _replaced.clear();
+    _checked.clear();
+    onChange?.call();
+    warmUp();
+  }
 
   void warmUp() {
     for (final ip in _cloudflareSamples) {
@@ -81,6 +102,7 @@ class Fixer {
   /// Is this Cloudflare /16 blocked by address? A reset with an allowed name says yes; an answer
   /// says no; anything else says nothing, so the next address in that range asks again.
   Future<bool> _rangeBlocked(String ip) {
+    if (DateTime.now().difference(_since) > const Duration(minutes: 15)) forget();
     final key = _range(ip);
     return _ranges[key] ??= handshake(ip, neutralSni, timeout: const Duration(milliseconds: 1500)).then((r) {
       if (r == 'reset') Log.add('dns', 'this network blocks Cloudflare $key.x.x, using another edge for it');
@@ -111,7 +133,7 @@ class Fixer {
 
     final verdicts = await Future.wait([
       for (final ip in ips)
-        onCloudflare(ip)
+        onCloudflare(ip) && !_blocked.containsKey(ip)
             ? _rangeBlocked(ip).timeout(const Duration(seconds: 2), onTimeout: () => false)
             : Future.value(_blocked.containsKey(ip)),
     ]);
@@ -121,7 +143,12 @@ class Fixer {
         if (verdicts[i] || (pinned && !onCloudflare(ips[i]))) ips[i],
     };
     for (final ip in ips) {
-      if (!onCloudflare(ip) && !ownService(ip) && !bad.contains(ip)) _checkLater(ip, name);
+      if (bad.contains(ip) || ownService(ip)) continue;
+      if (!onCloudflare(ip)) {
+        _checkLater(ip, name);
+      } else if (qtype == 1) {
+        _tryCloudflare(ip, name);
+      }
     }
     if (bad.isEmpty) return answer;
 
@@ -155,13 +182,39 @@ class Fixer {
     return !(_replaced[name] ?? false);
   }
 
+  bool _due(String key) {
+    final now = DateTime.now();
+    final last = _checked[key];
+    if (last != null && now.difference(last) < const Duration(minutes: 30)) return false;
+    if (_checked.length > 20000) _checked.clear();
+    _checked[key] = now;
+    return true;
+  }
+
+  /// In the background: does [name] really work on its Cloudflare address [ip]? Some networks let
+  /// the handshake through and cut the connection once data flows, for some sites on some ranges
+  /// only, so the range test can't see it. If another edge serves the site, use that one instead.
+  void _tryCloudflare(String ip, String name) {
+    if (!_due('$ip $name')) return;
+    _pending.add(name);
+    () async {
+      try {
+        final r = await request(ip, name);
+        if (r != 'reset' && r != 'stalled') return;
+        final edge = await _cleanEdge();
+        if (edge == null || edge == ip || await request(edge, name) != 'ok') return;
+        _blocked[ip] = [edge];
+        Log.add('dns', '$name gets cut off on $ip, using $edge for it');
+        onChange?.call();
+      } finally {
+        _pending.remove(name);
+      }
+    }();
+  }
+
   /// In the background: is [ip] blocked by address? If so, look for other addresses of [name].
   void _checkLater(String ip, String name) {
-    final now = DateTime.now();
-    final last = _checked[ip];
-    if (last != null && now.difference(last) < const Duration(minutes: 30)) return;
-    if (_checked.length > 20000) _checked.clear();
-    _checked[ip] = now;
+    if (!_due(ip)) return;
     () async {
       if (await handshake(ip, name) != 'reset') return;
       if (await handshake(ip, neutralSni) != 'reset') return; // blocked by name: the proxy's job

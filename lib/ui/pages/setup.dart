@@ -34,7 +34,7 @@ class SetupPage extends StatelessWidget {
             'Installing it asks for administrator permission once, because it changes network settings.',
       ),
       Phase.failed => ('Could not start', a.problem ?? ''),
-      _ => ('Starting…', ''),
+      _ => (a.installing ? a.installLine : a.startLine, ''),
     };
     return Scaffold(
       body: Center(

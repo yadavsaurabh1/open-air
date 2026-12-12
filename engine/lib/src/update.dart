@@ -1,0 +1,230 @@
+//    OpenAir
+//    Copyright (C) 2026 Saurabh Kumar Yadav
+//
+//    This program is free software: you can redistribute it and/or modify
+//    it under the terms of the GNU General Public License as published by
+//    the Free Software Foundation, either version 3 of the License, or
+//    (at your option) any later version.
+//
+//    This program is distributed in the hope that it will be useful,
+//    but WITHOUT ANY WARRANTY; without even the implied warranty of
+//    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+//    GNU General Public License for more details.
+//
+//    You should have received a copy of the GNU General Public License
+//    along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:cryptography/cryptography.dart';
+
+import 'log.dart';
+
+/// a newer than b, for versions like 1.0.10
+bool isNewer(String a, String b) {
+  List<int> parts(String v) => v.split(RegExp(r'[.+-]')).map((p) => int.tryParse(p) ?? 0).toList();
+  final x = parts(a), y = parts(b);
+  for (var i = 0; i < x.length || i < y.length; i++) {
+    final d = (i < x.length ? x[i] : 0) - (i < y.length ? y[i] : 0);
+    if (d != 0) return d > 0;
+  }
+  return false;
+}
+
+/// Updates come from the GitHub release. Each release carries latest.json, which lists every
+/// package with its size and SHA-256, and latest.json.sig, its Ed25519 signature made in CI. Nothing
+/// is used unless that signature matches the key below, so a swapped download can't get root.
+class Updater {
+  static const releases = 'https://github.com/yadavsaurabh1/open-air/releases';
+  static const publicKey = 'J0ijGFj4cyJBRWtpXgYXhs8QCIg9uqy77t4nLbtXjfg=';
+
+  final String dataDir;
+  final String base; // another place to fetch from, for testing; the signature still has to match
+  Updater(this.dataDir, {String? base}) : base = base ?? releases;
+
+  Map<String, dynamic>? latest;
+  String state = 'idle'; // idle, downloading, ready, failed
+  String note = '';
+  int received = 0, total = 0;
+  String _readyKind = '';
+  File? _ready;
+  Timer? _timer;
+
+  Directory get _dir => Directory('$dataDir${Platform.pathSeparator}updates');
+
+  void start() {
+    if (_dir.existsSync()) _dir.deleteSync(recursive: true);
+    _timer = Timer(const Duration(seconds: 20), () {
+      check();
+      _timer = Timer.periodic(const Duration(hours: 6), (_) => check());
+    });
+  }
+
+  void stop() => _timer?.cancel();
+
+  Map<String, dynamic> toJson() => {
+    'latest': latest?['version'],
+    'files': {for (final e in ((latest?['files'] as Map?) ?? {}).entries) e.key: e.value['name']},
+    'sizes': {for (final e in ((latest?['files'] as Map?) ?? {}).entries) e.key: e.value['size']},
+    'state': state,
+    'note': note,
+    'received': received,
+    'total': total,
+  };
+
+  Uri _url(String? version, String name) =>
+      Uri.parse(version == null ? '$base/latest/download/$name' : '$base/download/v$version/$name');
+
+  Future<HttpClientResponse> _get(HttpClient http, Uri url) async {
+    final req = await http.getUrl(url);
+    req.headers.set('user-agent', 'OpenAir');
+    final res = await req.close();
+    if (res.statusCode != 200) {
+      await res.drain<void>();
+      throw StateError('${url.pathSegments.last}: HTTP ${res.statusCode}');
+    }
+    return res;
+  }
+
+  Future<List<int>> _small(Uri url, int max) async {
+    final http = HttpClient()..connectionTimeout = const Duration(seconds: 15);
+    try {
+      final out = <int>[];
+      await for (final c in (await _get(http, url)).timeout(const Duration(seconds: 30))) {
+        out.addAll(c);
+        if (out.length > max) throw StateError('${url.pathSegments.last} is too big');
+      }
+      return out;
+    } finally {
+      http.close(force: true);
+    }
+  }
+
+  /// The signed list of a release; the newest one when [version] is null.
+  Future<Map<String, dynamic>> manifest([String? version]) async {
+    final body = await _small(_url(version, 'latest.json'), 1 << 16);
+    final sig = await _small(_url(version, 'latest.json.sig'), 1024);
+    final key = SimplePublicKey(base64.decode(publicKey), type: KeyPairType.ed25519);
+    if (sig.length != 64 || !await Ed25519().verify(body, signature: Signature(sig, publicKey: key))) {
+      throw StateError('the update list is not signed by OpenAir');
+    }
+    final m = jsonDecode(utf8.decode(body)) as Map<String, dynamic>;
+    if (version != null && m['version'] != version) throw StateError('asked for $version, got ${m['version']}');
+    return m;
+  }
+
+  Future<void> check() async {
+    try {
+      latest = await manifest();
+      if (state == 'failed') state = 'idle';
+      note = '';
+    } catch (e) {
+      note = 'Could not check for updates: ${e is StateError ? e.message : e}';
+      Log.add('update', note);
+    }
+  }
+
+  /// Download [kind] of the newest release in the background; the app then fetches it with [ready].
+  Future<void> fetch(String kind) async {
+    if (state == 'downloading') return;
+    state = 'downloading';
+    note = '';
+    try {
+      _ready = await download(kind, latest ?? await manifest());
+      _readyKind = kind;
+      state = 'ready';
+    } catch (e) {
+      state = 'failed';
+      note = e is StateError ? e.message : '$e';
+      Log.add('update', 'download failed: $note');
+    }
+  }
+
+  File ready(String kind) {
+    final f = _ready;
+    if (state != 'ready' || kind != _readyKind || f == null) throw StateError('no update is downloaded');
+    return f;
+  }
+
+  /// One package of the release [m], checked against the size and hash in the signed list.
+  Future<File> download(String kind, Map<String, dynamic> m) async {
+    final f = (m['files'] as Map?)?[kind] as Map?;
+    if (f == null) throw StateError('OpenAir ${m['version']} has no $kind package');
+    final name = f['name'] as String, size = f['size'] as int, sha = f['sha256'] as String;
+    if (!RegExp(r'^[A-Za-z0-9][A-Za-z0-9._+-]*$').hasMatch(name)) throw StateError('bad file name $name');
+    _dir.createSync(recursive: true);
+    final out = File('${_dir.path}${Platform.pathSeparator}$name');
+    if (out.existsSync() && out.lengthSync() == size && await _sha256(out) == sha) return out;
+
+    final part = File('${out.path}.part');
+    final http = HttpClient()..connectionTimeout = const Duration(seconds: 15);
+    received = 0;
+    total = size;
+    try {
+      final sink = part.openWrite();
+      try {
+        await for (final c in (await _get(
+          http,
+          _url(m['version'] as String, name),
+        )).timeout(const Duration(seconds: 60))) {
+          received += c.length;
+          if (received > size) throw StateError('$name is bigger than the list says');
+          sink.add(c);
+        }
+      } finally {
+        await sink.close();
+      }
+    } finally {
+      http.close(force: true);
+    }
+    if (received != size || await _sha256(part) != sha) {
+      part.deleteSync();
+      throw StateError('$name did not match the signed list');
+    }
+    part.renameSync(out.path);
+    return out;
+  }
+
+  static Future<String> _sha256(File f) async {
+    final sink = Sha256().newHashSink();
+    await for (final c in f.openRead()) {
+      sink.add(c);
+    }
+    sink.close();
+    return (await sink.hash()).bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
+  }
+
+  /// The macOS and Linux service: swap the engine and its helpers in [binDir] for those of release
+  /// [version]. Whoever runs the service (launchd, systemd) starts the new engine once this one exits.
+  Future<void> installEngine(String version, String binDir) async {
+    final kind = Platform.isMacOS ? 'macos-engine' : 'linux-engine';
+    final m = await manifest(version);
+    final pack = await download(kind, m);
+    final unpacked = Directory('${_dir.path}/engine-$version');
+    if (unpacked.existsSync()) unpacked.deleteSync(recursive: true);
+    unpacked.createSync(recursive: true);
+    try {
+      final tar = await Process.run('tar', ['-xzf', pack.path, '-C', unpacked.path]);
+      if (tar.exitCode != 0) throw StateError('could not unpack $kind: ${'${tar.stderr}'.trim()}');
+      final from = Directory('${unpacked.path}/bin');
+      final exe = '${from.path}/openair-engine';
+      if (!File(exe).existsSync()) throw StateError('the $kind package has no engine');
+      await Process.run('chmod', ['755', exe]);
+      final v = await Process.run(exe, ['version']);
+      if ('${v.stdout}'.trim() != m['engine']) throw StateError('the new engine did not run');
+      for (final f in from.listSync().whereType<File>()) {
+        final name = f.uri.pathSegments.last;
+        final tmp = '$binDir/.$name.new';
+        f.copySync(tmp);
+        await Process.run('chmod', ['755', tmp]);
+        File(tmp).renameSync('$binDir/$name');
+      }
+    } finally {
+      unpacked.deleteSync(recursive: true);
+      if (pack.existsSync()) pack.deleteSync();
+    }
+    Log.add('update', 'engine replaced with ${m['engine']} from OpenAir $version; restarting');
+  }
+}

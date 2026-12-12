@@ -39,7 +39,9 @@ class DnsServer {
   /// answer, so programs use IPv4 instead of trying an address that goes nowhere.
   bool ipv4Only = false;
 
-  DnsServer({this.host = '127.0.0.1', required this.port, required this.doh, this.fixer});
+  DnsServer({this.host = '127.0.0.1', required this.port, required this.doh, this.fixer}) {
+    fixer?.onChange = clearCache;
+  }
 
   static const maxUdp = 1232; // bigger answers: tell the client to retry over TCP
 
@@ -112,14 +114,20 @@ class DnsServer {
   Future<Uint8List> _lookUp(Uint8List q, String key) async {
     var (a, _) = await doh.resolve(q);
     answered++;
+    var unsure = false;
     if (fixer != null) {
       try {
         final (name, type) = question(q);
         a = await fixer!.fix(a, name, type);
+        unsure = fixer!.unsure(name);
       } catch (_) {}
     }
     final ttls = records(a).where((r) => r.type != 41).map((r) => r.ttl).toList();
-    final ttl = rcode(a) == 3 || ttls.isEmpty ? 30 : min(ttls.reduce(min), 300);
+    var ttl = rcode(a) == 3 || ttls.isEmpty ? 30 : min(ttls.reduce(min), 300);
+    if (unsure) {
+      ttl = min(ttl, 5);
+      a = _withTtl(a, ttl);
+    }
     if (ttl > 0 && (rcode(a) == 0 || rcode(a) == 3)) {
       if (_cache.length > 5000) _cache.clear();
       _cache[key] = (DateTime.now().add(Duration(seconds: ttl)), a);

@@ -30,6 +30,7 @@ import 'settings.dart';
 import 'socks.dart';
 import 'system/system.dart';
 import 'traffic.dart';
+import 'update.dart';
 import 'warp/account.dart';
 import 'warp/handshake.dart';
 import 'warp/noise.dart';
@@ -37,7 +38,7 @@ import 'warp/scanner.dart';
 import 'warp/trace.dart';
 import 'warp/xray.dart';
 
-const engineVersion = '0.2.8';
+const engineVersion = '0.2.9';
 
 /// Owns everything that runs: the split proxy, the DNS fix, WARP, and the system settings that
 /// point the device at them. [apply] makes reality match [settings].
@@ -89,7 +90,14 @@ class Engine {
   Timer? _monitor;
   int _warpFailures = 0;
 
-  Engine({required this.dataDir, required this.binDir, required this.system, this.exeFor}) : settings = Settings() {
+  final Updater updater;
+
+  /// Runs as the macOS or Linux service from its own root-owned folder, so it may replace its files.
+  final bool selfUpdate;
+
+  Engine({required this.dataDir, required this.binDir, required this.system, this.exeFor, this.selfUpdate = false})
+    : settings = Settings(),
+      updater = Updater(dataDir, base: Platform.environment['OPENAIR_UPDATE_BASE']) {
     final f = File(_settingsPath);
     if (f.existsSync()) {
       try {
@@ -99,6 +107,7 @@ class Engine {
     account = WarpAccount.load(_accountPath);
     exitAccount = WarpAccount.load(_exitPath);
     _trafficTimer = Timer.periodic(const Duration(seconds: 1), (_) => _sampleTraffic());
+    updater.start();
   }
 
   /// Whatever carries the device's traffic keeps the count: WARP's Xray, the Xray in front of the
@@ -312,6 +321,12 @@ class Engine {
       await _startWarp();
     }
 
+    final tunnelled = warpState == 'on' && warpTun;
+    if (tunnelled != _fixerTunnelled) {
+      _fixerTunnelled = tunnelled;
+      _dns?.fixer?.forget();
+    }
+
     await _applyFront(wantProxy);
     // WARP on the whole device already tunnels everything, so the packet helper would be redundant
     await _applyDivert(divert && !(warpState == 'on' && warpTun), u);
@@ -330,6 +345,9 @@ class Engine {
   }
 
   int get _frontPort => settings.unblock.proxy.port + 1;
+
+  // what the DNS fixer's verdicts were tested through
+  bool _fixerTunnelled = false;
 
   bool unblockTun = false;
   String unblockTunNote = '';
@@ -886,6 +904,8 @@ class Engine {
   Map<String, dynamic> _state() => {
     'version': engineVersion,
     'platform': Platform.operatingSystem,
+    'update': updater.toJson(),
+    'selfUpdate': selfUpdate,
     'settings': settings.toJson(),
     'proxy': {'state': proxyState, 'note': proxyNote, 'everyProgram': unblockTun, 'everyProgramNote': unblockTunNote},
     'dns': {'state': dnsState, 'note': dnsNote, 'answered': _dns?.answered ?? 0},
@@ -915,6 +935,7 @@ class Engine {
     _monitor?.cancel();
     _addressWatch?.cancel();
     _trafficTimer?.cancel();
+    updater.stop();
     await _setSystemProxy(null, settings.unblock.bypass);
     await _setSystemDns(false);
     await _front?.stop();

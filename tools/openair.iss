@@ -65,8 +65,20 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 
 [Run]
 Filename: "{app}\OpenAir.exe"; Description: "Open OpenAir"; Flags: nowait postinstall skipifsilent
+; an update from inside the app runs this silently with /relaunch=1 (window) or 2 (tray)
+Filename: "{app}\OpenAir.exe"; Parameters: "{code:RelaunchArgs}"; Flags: nowait runasoriginaluser; Check: Relaunch
 
 [Code]
+function Relaunch: Boolean;
+begin
+  Result := ExpandConstant('{param:relaunch|0}') <> '0';
+end;
+
+function RelaunchArgs(Param: String): String;
+begin
+  if ExpandConstant('{param:relaunch|0}') = '2' then Result := '--background' else Result := '';
+end;
+
 // The engine runs with administrator rights, so this installer can't replace its files while it
 // runs. Ask it to quit (which also puts the proxy and DNS back), and only if it won't, ask for
 // administrator rights to end it.

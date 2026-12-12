@@ -36,6 +36,7 @@ import 'pages/warp_disguise.dart';
 import 'pages/warp_servers.dart';
 import 'status.dart';
 import 'theme.dart';
+import 'update_prompt.dart';
 import 'widgets.dart';
 
 enum Spot {
@@ -115,6 +116,7 @@ class Shell extends StatefulWidget {
 class _ShellState extends State<Shell> {
   Spot _spot = Spot.overview;
   String? _shownToast;
+  String? _shownPrompt;
 
   void show(Spot s) => setState(() => _spot = s);
 
@@ -168,6 +170,15 @@ class _ShellState extends State<Shell> {
         if (mounted) showToast(context, msg);
         a.toast = null;
         _shownToast = null;
+      });
+    }
+    final v = a.updatePrompt;
+    if (v != null && v != _shownPrompt && a.windowVisible) {
+      _shownPrompt = v;
+      WidgetsBinding.instance.addPostFrameCallback((_) async {
+        if (!mounted) return;
+        await showDialog<void>(context: context, barrierDismissible: false, builder: (_) => UpdatePrompt(v));
+        _shownPrompt = null;
       });
     }
     if (a.phase != Phase.ready) return const SetupPage();

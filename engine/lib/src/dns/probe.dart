@@ -43,6 +43,30 @@ Future<String> handshake(
   }
 }
 
+/// A handshake and then a HEAD request: ok once the server answers anything. Some filters let the
+/// handshake through (or are tricked past it by openair-divert) and cut the connection afterwards,
+/// which a handshake alone can't tell: that reads as reset or stalled.
+Future<String> request(String ip, String host, {Duration timeout = const Duration(seconds: 3)}) async {
+  Socket? raw;
+  SecureSocket? s;
+  try {
+    raw = await Socket.connect(ip, 443, sourceAddress: directSource, timeout: timeout);
+    s = await SecureSocket.secure(raw, host: host, onBadCertificate: (_) => true).timeout(timeout);
+    s.write('HEAD / HTTP/1.1\r\nHost: $host\r\nUser-Agent: Mozilla/5.0\r\nConnection: close\r\n\r\n');
+    await s.first.timeout(timeout);
+    return 'ok';
+  } on TimeoutException {
+    return s == null ? 'timeout' : 'stalled';
+  } on StateError {
+    return 'reset'; // closed without a word
+  } catch (e) {
+    return classify(e);
+  } finally {
+    s?.destroy();
+    raw?.destroy();
+  }
+}
+
 String classify(Object e) {
   final s = e.toString().toLowerCase();
   if (s.contains('reset') || s.contains('errno = 54') || s.contains('errno = 104') || s.contains('errno = 10054')) {

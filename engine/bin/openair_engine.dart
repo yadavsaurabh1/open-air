@@ -25,6 +25,7 @@ import 'package:openair_engine/openair_engine.dart';
 ///                                                   (--user, Linux: the account that may use it)
 /// openair-engine uninstall                          as root: remove it (and restore the network)
 /// openair-engine restore --data DIR      put back system proxy/DNS after a crash
+/// openair-engine version
 Future<void> main(List<String> argv) async {
   final cmd = argv.isEmpty ? 'help' : argv.first;
   String? opt(String name) {
@@ -56,11 +57,13 @@ Future<void> main(List<String> argv) async {
       Platform.isLinux ? await _installLinux(opt('from')!, opt('user')!) : await _install(opt('from')!);
     case 'uninstall':
       Platform.isLinux ? await _uninstallLinux() : await _uninstall();
+    case 'version':
+      stdout.writeln(engineVersion);
     case 'restore':
       await SystemNet.forPlatform(opt('data')!).restore();
       stdout.writeln('restored');
     default:
-      stdout.writeln('usage: openair-engine serve|install|uninstall|restore (see source)');
+      stdout.writeln('usage: openair-engine serve|install|uninstall|restore|version (see source)');
   }
 }
 
@@ -79,7 +82,12 @@ Future<void> _serve(
   try {
     await system.restore(); // whatever a crashed run left behind
   } catch (_) {}
-  final engine = Engine(dataDir: data, binDir: bin, system: system);
+  final engine = Engine(
+    dataDir: data,
+    binDir: bin,
+    system: system,
+    selfUpdate: !noSystem && runningAsRoot() && (bin == '$_root/bin' || bin == _linuxBin),
+  );
   late Api api;
   var quitting = false;
   Future<void> quit() async {
@@ -106,10 +114,15 @@ const _plist = '/Library/LaunchDaemons/app.openair.engine.plist';
 Future<void> _install(String from) async {
   if (!Platform.isMacOS) throw UnsupportedError('install is for macOS');
   final bin = Directory('$_root/bin')..createSync(recursive: true);
-  for (final name in ['openair-engine', 'ciadpi', 'xray']) {
-    File('$from/$name').copySync('${bin.path}/$name');
-    await Process.run('chmod', ['755', '${bin.path}/$name']);
-    await Process.run('xattr', ['-dr', 'com.apple.quarantine', '${bin.path}/$name']);
+  for (final f in Directory(from).listSync().whereType<File>()) {
+    final name = f.uri.pathSegments.last;
+    // a new file renamed over the old one: writing into a running program's file can crash it
+    final tmp = '${bin.path}/.$name.new';
+    f.copySync(tmp);
+    await Process.run('chown', ['root:wheel', tmp]);
+    await Process.run('chmod', ['755', tmp]);
+    await Process.run('xattr', ['-d', 'com.apple.quarantine', tmp]);
+    File(tmp).renameSync('${bin.path}/$name');
   }
   final tokenFile = _newToken('$_root/token');
   await Process.run('chown', ['root:staff', tokenFile.path]); // the logged-in user can read it

@@ -54,7 +54,13 @@ class Api {
       final body = req.method == 'POST' ? await utf8.decodeStream(req) : '';
       final j = body.isEmpty ? <String, dynamic>{} : jsonDecode(body) as Map<String, dynamic>;
       final out = await _route(req.method, req.uri, j);
-      res.write(jsonEncode(out));
+      if (out is File) {
+        res.headers.contentType = ContentType.binary;
+        res.contentLength = await out.length();
+        await res.addStream(out.openRead());
+      } else {
+        res.write(jsonEncode(out));
+      }
     } catch (e) {
       res.statusCode = 500;
       res.write(jsonEncode({'error': e is StateError ? e.message : '$e'}));
@@ -103,6 +109,20 @@ class Api {
       case ('POST', '/restore'):
         await engine.restoreSystem();
         return engine.state();
+      case ('POST', '/update/check'):
+        await engine.updater.check();
+        return engine.state();
+      case ('POST', '/update/download'):
+        unawaited(engine.updater.fetch(j['kind'] as String));
+        return engine.state();
+      case ('GET', '/update/file'):
+        return engine.updater.ready(uri.queryParameters['kind'] ?? '');
+      case ('POST', '/update/engine'):
+        // the app was updated and wants the engine from its own release
+        if (!engine.selfUpdate) throw StateError('this engine can\'t replace itself');
+        await engine.updater.installEngine(j['version'] as String, engine.binDir);
+        Timer(const Duration(milliseconds: 300), () => onQuit?.call());
+        return {'ok': true};
       case ('POST', '/quit'):
         Timer(const Duration(milliseconds: 100), () => onQuit?.call());
         return {'ok': true};

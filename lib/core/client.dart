@@ -53,6 +53,18 @@ class EngineClient {
     return data;
   }
 
+  /// Save what [path] returns into [to] (the engine hands over downloaded updates this way).
+  Future<void> download(String path, File to) async {
+    final req = await _http.getUrl(base.resolve(path));
+    req.headers.set('x-openair-token', token);
+    final res = await req.close();
+    if (res.statusCode != 200) {
+      final text = await res.transform(utf8.decoder).join();
+      throw EngineError(text.isEmpty ? 'HTTP ${res.statusCode}' : '${jsonDecode(text)['error']}');
+    }
+    await res.pipe(to.openWrite());
+  }
+
   Future<bool> alive() async {
     try {
       await get('/state');

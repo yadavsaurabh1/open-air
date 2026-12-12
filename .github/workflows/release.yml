@@ -39,15 +39,20 @@ jobs:
           channel: stable
           cache: true
       - name: Build
-        run: flutter build macos --release --build-name ${{ needs.version.outputs.name }} --build-number ${{ github.run_number }}
+        run: flutter build macos --release --build-name ${{ needs.version.outputs.name }} --build-number ${{ github.run_number }} --dart-define=OPENAIR_VERSION=${{ needs.version.outputs.name }}
       - name: Check helpers
         run: ls -l build/macos/Build/Products/Release/OpenAir.app/Contents/Resources/bin/{openair-engine,openair-divert,ciadpi,xray}
       - name: Make DMG
-        run: tools/make_dmg.sh ${{ needs.version.outputs.name }}
+        run: |
+          tools/make_dmg.sh ${{ needs.version.outputs.name }}
+          # what the background service replaces itself with when OpenAir updates
+          tar -C build/macos/Build/Products/Release/OpenAir.app/Contents/Resources -czf build/dist/openair-engine-${{ needs.version.outputs.name }}-macos.tar.gz bin
       - uses: actions/upload-artifact@v4
         with:
           name: macos
-          path: build/dist/*.dmg
+          path: |
+            build/dist/*.dmg
+            build/dist/*.tar.gz
 
   windows:
     needs: version
@@ -64,7 +69,7 @@ jobs:
           channel: stable
           cache: true
       - name: Build
-        run: flutter build windows --release --build-name ${{ needs.version.outputs.name }} --build-number ${{ github.run_number }}
+        run: flutter build windows --release --build-name ${{ needs.version.outputs.name }} --build-number ${{ github.run_number }} --dart-define=OPENAIR_VERSION=${{ needs.version.outputs.name }}
       - name: Check helpers
         shell: pwsh
         run: |
@@ -98,7 +103,7 @@ jobs:
           channel: stable
           cache: true
       - name: Build
-        run: flutter build linux --release --build-name ${{ needs.version.outputs.name }} --build-number ${{ github.run_number }}
+        run: flutter build linux --release --build-name ${{ needs.version.outputs.name }} --build-number ${{ github.run_number }} --dart-define=OPENAIR_VERSION=${{ needs.version.outputs.name }}
       - name: Pack
         run: |
           bundle=build/linux/x64/release/bundle
@@ -106,6 +111,7 @@ jobs:
           mkdir -p build/dist
           tar -C "$(dirname $bundle)" --transform 's|^bundle|OpenAir|' -czf build/dist/OpenAir-${{ needs.version.outputs.name }}-linux-x64.tar.gz bundle
           sh tools/make_appimage.sh $bundle build/dist/OpenAir-${{ needs.version.outputs.name }}-linux-x86_64.AppImage
+          tar -C $bundle -czf build/dist/openair-engine-${{ needs.version.outputs.name }}-linux-x64.tar.gz bin
       - uses: actions/upload-artifact@v4
         with:
           name: linux
@@ -150,12 +156,12 @@ jobs:
           out=build/app/outputs/flutter-apk
           mkdir -p build/dist
           # one APK per CPU type: smaller downloads
-          flutter build apk --release --split-per-abi --target-platform $targets --build-name $V --build-number $N
+          flutter build apk --release --split-per-abi --target-platform $targets --build-name $V --build-number $N --dart-define=OPENAIR_VERSION=$V
           for abi in arm64-v8a x86_64; do
             cp $out/app-$abi-release.apk build/dist/OpenAir-$V-android-$abi.apk
           done
           # and one that runs on any of them
-          flutter build apk --release --target-platform $targets --build-name $V --build-number $N
+          flutter build apk --release --target-platform $targets --build-name $V --build-number $N --dart-define=OPENAIR_VERSION=$V
           cp $out/app-release.apk build/dist/OpenAir-$V-android-universal.apk
       - uses: actions/upload-artifact@v4
         with:
@@ -167,10 +173,29 @@ jobs:
     needs: [version, macos, windows, linux, android]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           path: dist
           merge-multiple: true
+      # latest.json lists every package with its hash; the app and the engine only take an update
+      # whose list carries this signature (public half in engine/lib/src/update.dart)
+      - name: Signed update list
+        env:
+          KEY: ${{ secrets.OPENAIR_UPDATE_KEY }}
+        run: |
+          if [ -z "$KEY" ]; then
+            echo "::warning::No OPENAIR_UPDATE_KEY secret; this release can't be installed as an update"
+            exit 0
+          fi
+          python3 tools/make_manifest.py dist ${{ needs.version.outputs.name }} > dist/latest.json
+          cat dist/latest.json
+          umask 077
+          printf '%s\n' "$KEY" > "$RUNNER_TEMP/key.pem"
+          openssl pkeyutl -sign -inkey "$RUNNER_TEMP/key.pem" -rawin -in dist/latest.json -out dist/latest.json.sig
+          openssl pkey -in "$RUNNER_TEMP/key.pem" -pubout -outform DER | tail -c 32 | base64 > "$RUNNER_TEMP/pub"
+          rm "$RUNNER_TEMP/key.pem"
+          grep -qF "$(cat "$RUNNER_TEMP/pub")" engine/lib/src/update.dart || { echo "::error::OPENAIR_UPDATE_KEY doesn't match the key in update.dart"; exit 1; }
       - uses: softprops/action-gh-release@v2
         with:
           name: OpenAir ${{ needs.version.outputs.name }}

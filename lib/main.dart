@@ -29,13 +29,16 @@ import 'ui/theme.dart';
 Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
   final app = AppState(EngineHost.forPlatform());
-  await app.start();
-  if (Platform.isAndroid) AndroidTiles(app).start();
+  await app.loadPrefs();
   if (isDesktop) {
-    await DesktopShell(app).start(hidden: args.contains('--hidden') && app.prefs.startHidden);
+    // --background: restarted by an update while the window was closed
+    final hidden = (args.contains('--hidden') && app.prefs.startHidden) || args.contains('--background');
+    await DesktopShell(app).start(hidden: hidden);
     await applyLaunchAtLogin(app.prefs.startAtLogin && !kDebugMode);
   }
   runApp(OpenAir(app));
+  await app.start();
+  if (Platform.isAndroid) AndroidTiles(app).start();
 }
 
 class OpenAir extends StatefulWidget {
