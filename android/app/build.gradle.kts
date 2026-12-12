@@ -33,6 +33,9 @@ android {
     packaging {
         jniLibs {
             useLegacyPackaging = true
+            // a plugin ships a 32-bit library on its own; without Flutter's beside it, Play would offer
+            // the app to 32-bit phones it can't run on
+            excludes += setOf("lib/armeabi-v7a/**", "lib/x86/**")
         }
     }
 
