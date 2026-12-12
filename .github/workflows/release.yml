@@ -122,6 +122,8 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
+          # Maven Central rate-limits GitHub's runners; a warm cache asks it for next to nothing
+          cache: gradle
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}

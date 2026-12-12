@@ -104,7 +104,8 @@ class Fixer {
   Future<bool> _rangeBlocked(String ip) {
     if (DateTime.now().difference(_since) > const Duration(minutes: 15)) forget();
     final key = _range(ip);
-    return _ranges[key] ??= handshake(ip, neutralSni, timeout: const Duration(milliseconds: 1500)).then((r) {
+    const wait = Duration(milliseconds: 1500);
+    return _ranges[key] ??= handshake(ip, neutralSni, plain: true, timeout: wait).then((r) {
       if (r == 'reset') Log.add('dns', 'this network blocks Cloudflare $key.x.x, using another edge for it');
       if (r != 'reset' && r != 'ok' && r != 'alert') _ranges.remove(key);
       return r == 'reset';
@@ -114,7 +115,7 @@ class Fixer {
   Future<String?> _cleanEdge() => _edge ??= () async {
     for (final ip in cloudflareClean) {
       if (await _rangeBlocked(ip)) continue;
-      final r = await handshake(ip, neutralSni);
+      final r = await handshake(ip, neutralSni, plain: true);
       if (r == 'ok' || r == 'alert') return ip;
     }
     _edge = null;
@@ -217,7 +218,7 @@ class Fixer {
     if (!_due(ip)) return;
     () async {
       if (await handshake(ip, name) != 'reset') return;
-      if (await handshake(ip, neutralSni) != 'reset') return; // blocked by name: the proxy's job
+      if (await handshake(ip, neutralSni, plain: true) != 'reset') return; // blocked by name: the proxy's job
       final others = <String>[];
       for (final other in await _otherAddresses(name, {ip})) {
         if (await handshake(other, name) != 'reset') others.add(other);

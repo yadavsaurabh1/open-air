@@ -21,19 +21,34 @@ import 'dart:io';
 /// default route: through the TUN a filter's reset arrives as an ordinary close.
 InternetAddress? directSource;
 
+// the mark openair-divert puts on its own packets and leaves alone (divert/linux.c)
+const _divertMark = 0x20000000;
+
+/// Linux, engine running as root: keep openair-divert out of this connection, so a test sees what the
+/// network does rather than what divert's disguise gets past. Divert gets most handshakes to an
+/// address-blocked range through and the filter cuts them later, which a handshake can't tell.
+void _pastDivert(Socket s) {
+  if (!Platform.isLinux) return;
+  try {
+    s.setRawOption(RawSocketOption.fromInt(1, 36, _divertMark)); // SOL_SOCKET, SO_MARK
+  } catch (_) {}
+}
+
 /// Outcome of a TLS handshake attempt: ok, alert (the server answered but refused), reset (a
-/// filter cut the connection), timeout, refused, error.
+/// filter cut the connection), timeout, refused, error. [plain]: not through openair-divert.
 Future<String> handshake(
   String ip,
   String sni, {
   int port = 443,
   bool verify = false,
+  bool plain = false,
   Duration timeout = const Duration(seconds: 2),
   Socket? via,
 }) async {
   Socket? raw;
   try {
     raw = via ?? await Socket.connect(ip, port, sourceAddress: directSource, timeout: timeout);
+    if (plain) _pastDivert(raw);
     final s = await SecureSocket.secure(raw, host: sni, onBadCertificate: verify ? null : (_) => true).timeout(timeout);
     s.destroy();
     return 'ok';
