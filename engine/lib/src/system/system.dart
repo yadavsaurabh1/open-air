@@ -271,11 +271,11 @@ $t=Add-Type -MemberDefinition $s -Name W -Namespace I -PassThru; $t::InternetSet
       for (final line in saved.split('\n').where((l) => l.contains('='))) {
         final idx = line.split('=')[0].trim();
         final ips = line.split('=')[1].trim();
-        cmds.add(
-          ips.isEmpty
-              ? 'Set-DnsClientServerAddress -InterfaceIndex $idx -ResetServerAddresses'
-              : "Set-DnsClientServerAddress -InterfaceIndex $idx -ServerAddresses ${ips.split(',').map((i) => "'$i'").join(',')}",
-        );
+        final set = ips.isEmpty
+            ? 'Set-DnsClientServerAddress -InterfaceIndex $idx -ResetServerAddresses'
+            : "Set-DnsClientServerAddress -InterfaceIndex $idx -ServerAddresses ${ips.split(',').map((i) => "'$i'").join(',')}";
+        // an adapter saved before a restart (WARP's, a hotspot) may be gone now
+        cmds.add('if (Get-NetAdapter -InterfaceIndex $idx -ErrorAction SilentlyContinue) { $set }');
       }
       if (cmds.isEmpty) {
         cmds.add(r'Get-NetAdapter | % { Set-DnsClientServerAddress -InterfaceIndex $_.ifIndex -ResetServerAddresses }');
