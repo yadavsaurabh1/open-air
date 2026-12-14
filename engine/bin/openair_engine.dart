@@ -438,6 +438,9 @@ Future<void> _installWindows(String from, String user, String? oldData) async {
 Future<void> _uninstallWindows(String? oldData) async {
   final root = windowsServiceDir();
   await _winStop('$root\\data', oldData);
+  final gaming = Gaming('$root\\data');
+  await gaming.cleanUp();
+  await gaming.sync(GamingSettings());
   for (final t in [_winTask, _winBootTask]) {
     await Process.run('schtasks', ['/Delete', '/TN', t, '/F']);
   }

@@ -75,6 +75,9 @@ class Updater {
   Updater(this.dataDir, {String? base}) : base = base ?? releases;
 
   Map<String, dynamic>? latest;
+
+  /// While a game runs, the twice-a-day check waits.
+  bool paused = false;
   String state = 'idle'; // idle, downloading, ready, failed
   String note = '';
   int received = 0, total = 0;
@@ -88,7 +91,9 @@ class Updater {
     if (_dir.existsSync()) _dir.deleteSync(recursive: true);
     _timer = Timer(const Duration(seconds: 20), () {
       check();
-      _timer = Timer.periodic(const Duration(hours: 6), (_) => check());
+      _timer = Timer.periodic(const Duration(hours: 6), (_) {
+        if (!paused) check();
+      });
     });
   }
 

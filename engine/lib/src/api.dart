@@ -72,7 +72,7 @@ class Api {
   Future<Object?> _route(String method, Uri uri, Map<String, dynamic> j) async {
     switch ((method, uri.path)) {
       case ('GET', '/state'):
-        return engine.state();
+        return engine.state(watching: uri.queryParameters['quiet'] != '1');
       case ('GET', '/log'):
         return Log.since(int.tryParse(uri.queryParameters['since'] ?? '0') ?? 0);
       case ('POST', '/android/revoked'):

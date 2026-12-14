@@ -24,6 +24,7 @@ import 'pages/about.dart';
 import 'pages/check.dart';
 import 'pages/dns.dart';
 import 'pages/exclude.dart';
+import 'pages/gaming.dart';
 import 'pages/log.dart';
 import 'pages/overview.dart';
 import 'pages/proxy.dart';
@@ -50,6 +51,7 @@ enum Spot {
   warpServers('Servers'),
   warpAccount('Account'),
   warpExclude('Excluded apps'),
+  gaming('Gaming mode'),
   check('Site check'),
   log('Activity'),
   settings('Settings'),
@@ -70,6 +72,7 @@ Widget pageFor(Spot s) => switch (s) {
   Spot.warpServers => const WarpServersPage(),
   Spot.warpAccount => const WarpAccountPage(),
   Spot.warpExclude => const ExcludePage(warp: true),
+  Spot.gaming => const GamingPage(),
   Spot.check => const CheckPage(),
   Spot.log => const LogPage(),
   Spot.settings => const SettingsPage(),
@@ -321,6 +324,11 @@ class Sidebar extends StatelessWidget {
           padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 8),
           child: Divider(height: 1, color: p.line),
         ),
+        if (Platform.isWindows)
+          item(
+            Spot.gaming,
+            trailing: Toggle(a.settings.gaming.enabled, (v) => a.change((s) => s.gaming.enabled = v), small: true),
+          ),
         item(Spot.check),
         item(Spot.log),
         item(Spot.settings),

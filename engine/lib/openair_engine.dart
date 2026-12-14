@@ -18,6 +18,7 @@ export 'src/api.dart';
 export 'src/engine.dart';
 export 'src/log.dart';
 export 'src/settings.dart';
+export 'src/system/gaming.dart' show Gaming, knownGames;
 export 'src/system/system.dart';
 export 'src/update.dart' show isNewer, sweepOld, swapIn, Updater;
 export 'src/warp/account.dart' show WarpAccount;

@@ -303,19 +303,63 @@ class WarpSettings {
   }
 }
 
+/// Windows: what happens while a game runs.
+class GamingSettings {
+  bool enabled;
+  List<String> games; // program file names added by the user, on top of the known ones
+  bool capUpload;
+  int capMbps;
+  bool priority;
+  bool mark;
+  bool power; // full-performance power plan while a game runs, on battery too
+
+  GamingSettings({
+    this.enabled = false,
+    List<String>? games,
+    this.capUpload = false,
+    this.capMbps = 2,
+    this.priority = false,
+    this.mark = false,
+    this.power = false,
+  }) : games = games ?? [];
+
+  Map<String, dynamic> toJson() => {
+    'enabled': enabled,
+    'games': games,
+    'capUpload': capUpload,
+    'capMbps': capMbps,
+    'priority': priority,
+    'mark': mark,
+    'power': power,
+  };
+
+  factory GamingSettings.fromJson(Map<String, dynamic> j) => GamingSettings(
+    enabled: j['enabled'] ?? false,
+    games: (j['games'] as List?)?.cast<String>(),
+    capUpload: j['capUpload'] ?? false,
+    capMbps: j['capMbps'] ?? 2,
+    priority: j['priority'] ?? false,
+    mark: j['mark'] ?? false,
+    power: j['power'] ?? false,
+  );
+}
+
 class Settings {
   UnblockSettings unblock;
   WarpSettings warp;
+  GamingSettings gaming;
 
-  Settings({UnblockSettings? unblock, WarpSettings? warp})
+  Settings({UnblockSettings? unblock, WarpSettings? warp, GamingSettings? gaming})
     : unblock = unblock ?? UnblockSettings(),
-      warp = warp ?? WarpSettings();
+      warp = warp ?? WarpSettings(),
+      gaming = gaming ?? GamingSettings();
 
-  Map<String, dynamic> toJson() => {'unblock': unblock.toJson(), 'warp': warp.toJson()};
+  Map<String, dynamic> toJson() => {'unblock': unblock.toJson(), 'warp': warp.toJson(), 'gaming': gaming.toJson()};
 
   factory Settings.fromJson(Map<String, dynamic> j) => Settings(
     unblock: UnblockSettings.fromJson(Map<String, dynamic>.from(j['unblock'] ?? {})),
     warp: WarpSettings.fromJson(Map<String, dynamic>.from(j['warp'] ?? {})),
+    gaming: GamingSettings.fromJson(Map<String, dynamic>.from(j['gaming'] ?? {})),
   );
 
   Settings copy() => Settings.fromJson(toJson());

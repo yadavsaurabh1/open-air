@@ -28,6 +28,7 @@ import 'proxy/front.dart';
 import 'proxy/runner.dart';
 import 'settings.dart';
 import 'socks.dart';
+import 'system/gaming.dart';
 import 'system/system.dart';
 import 'traffic.dart';
 import 'update.dart';
@@ -108,6 +109,9 @@ class Engine {
 
   final Updater updater;
 
+  late final Gaming gaming = Gaming(dataDir);
+  Timer? _gameWatch;
+
   /// Runs as the macOS or Linux service from its own root-owned folder, so it may replace its files.
   final bool selfUpdate;
 
@@ -126,6 +130,12 @@ class Engine {
     _trafficTimer = Timer.periodic(const Duration(seconds: 1), (_) => _sampleTraffic());
     _netWatch = Timer.periodic(const Duration(seconds: 3), (_) => _watchNetwork());
     if (checkUpdates) updater.start();
+    if (Platform.isWindows) {
+      unawaited(gaming.cleanUp());
+      _gameWatch = Timer.periodic(const Duration(seconds: 5), (_) {
+        _background(gaming.tick(settings.gaming).whenComplete(() => updater.paused = gaming.active));
+      });
+    }
   }
 
   /// Whatever carries the device's traffic keeps the count: WARP's Xray, the Xray in front of the
@@ -144,7 +154,8 @@ class Engine {
     traffic.start();
     // with no app watching, a slow beat is enough to keep the totals right
     final watched = DateTime.now().difference(_stateAsked) < const Duration(seconds: 10);
-    if (_sampling || (!watched && ++_quietBeats % 30 != 0)) return;
+    // and a game gets the computer to itself
+    if (_sampling || ((!watched || gaming.active) && ++_quietBeats % 30 != 0)) return;
     _sampling = true;
     try {
       traffic.sample(source, source == 'device' ? await deviceCounters() : await xrayCounters(port + statsPortOffset));
@@ -350,6 +361,7 @@ class Engine {
   Future<void> _apply() async {
     final u = settings.unblock, w = settings.warp;
     final system = this.system;
+    await gaming.sync(settings.gaming);
 
     // Windows and Linux, whole device: openair-divert disguises every program's connections in the
     // packet path (WinDivert on Windows, NFQUEUE on Linux). No tunnel, no split proxy and no system
@@ -424,7 +436,7 @@ class Engine {
       );
       try {
         await server.start();
-        server.fixer?.warmUp();
+        if (!gaming.active) server.fixer?.warmUp();
         _dns = server;
         _dnsKey = dnsKey;
         dnsState = 'on';
@@ -1199,8 +1211,9 @@ class Engine {
 
   // ---------------------------------------------------------------- lifecycle
 
-  Map<String, dynamic> state() {
-    _stateAsked = DateTime.now();
+  /// [watching]: someone is looking at the numbers, so traffic is counted every second.
+  Map<String, dynamic> state({bool watching = true}) {
+    if (watching) _stateAsked = DateTime.now();
     return _state();
   }
 
@@ -1237,6 +1250,7 @@ class Engine {
     },
     'system': {'proxyPort': _systemProxyPort, 'dns': _systemDns, 'note': systemNote},
     'traffic': traffic.toJson(),
+    'gaming': gaming.toJson(),
   };
 
   void clearDnsCache() => _dns?.clearCache();
@@ -1250,6 +1264,8 @@ class Engine {
   Future<void> _shutdown() async {
     _monitor?.cancel();
     _netWatch?.cancel();
+    _gameWatch?.cancel();
+    if (gaming.active) await gaming.tick(GamingSettings());
     _trafficTimer?.cancel();
     updater.stop();
     await _setSystemProxy(null, settings.unblock.bypass);

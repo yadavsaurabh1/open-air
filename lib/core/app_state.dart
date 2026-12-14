@@ -181,7 +181,8 @@ class AppState extends ChangeNotifier {
     if (c == null || _refreshing) return;
     _refreshing = true;
     try {
-      final s = Map<String, dynamic>.from(await c.get('/state'));
+      // from the tray it only keeps the icon right; nobody is watching the traffic numbers
+      final s = Map<String, dynamic>.from(await c.get(windowVisible ? '/state' : '/state?quiet=1'));
       raw = s;
       _failures = 0;
       // a restarted engine counts its log from zero again
