@@ -29,7 +29,7 @@ android {
         versionName = flutter.versionName
     }
 
-    // ciadpi and xray run as programs, so they must be unpacked onto disk.
+    // ciadpi, xray and usque run as programs, so they must be unpacked onto disk.
     packaging {
         jniLibs {
             useLegacyPackaging = true
@@ -68,10 +68,10 @@ flutter {
     source = "../.."
 }
 
-// The first build downloads xray and builds ciadpi and hev-socks5-tunnel into jniLibs.
+// The first build downloads xray and usque and builds ciadpi and hev-socks5-tunnel into jniLibs.
 val fetchHelpers by tasks.registering(Exec::class) {
     val libs = file("src/main/jniLibs/arm64-v8a")
-    onlyIf { listOf("libxray.so", "libciadpi.so", "libhev-socks5-tunnel.so").any { !File(libs, it).exists() } }
+    onlyIf { listOf("libxray.so", "libciadpi.so", "libusque.so", "libhev-socks5-tunnel.so").any { !File(libs, it).exists() } }
     workingDir = rootProject.projectDir.parentFile
     commandLine("sh", "tools/fetch_helpers.sh", "android")
     doFirst { environment("ANDROID_NDK_HOME", android.ndkDirectory.path) }

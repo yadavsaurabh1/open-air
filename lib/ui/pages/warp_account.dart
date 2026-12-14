@@ -35,11 +35,17 @@ class _WarpAccountPageState extends State<WarpAccountPage> {
     await a.run('/warp/import', {'conf': text, 'exit': exit}, 'Profile imported');
   }
 
-  Future<void> _remove(AppState a, {bool exit = false}) async {
+  Future<void> _remove(AppState a, {bool exit = false, bool masque = false}) async {
     final ok = await showDialog<bool>(
       context: context,
       builder: (c) => AlertDialog(
-        title: Text(exit ? 'Remove the second account?' : 'Remove this WARP account?'),
+        title: Text(
+          masque
+              ? 'Remove the MASQUE device?'
+              : exit
+              ? 'Remove the second account?'
+              : 'Remove this WARP account?',
+        ),
         content: const Text('OpenAir forgets the keys. Cloudflare keeps the device until it expires.'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancel')),
@@ -47,7 +53,7 @@ class _WarpAccountPageState extends State<WarpAccountPage> {
         ],
       ),
     );
-    if (ok == true) await a.run('/warp/remove', {'exit': exit}, 'Account removed');
+    if (ok == true) await a.run('/warp/remove', {'exit': exit, 'masque': masque}, 'Account removed');
   }
 
   @override
@@ -56,6 +62,7 @@ class _WarpAccountPageState extends State<WarpAccountPage> {
     final p = Palette.of(context);
     final acc = a.warp['account'] as Map?;
     final exit = a.warp['exitAccount'] as Map?;
+    final masque = a.warp['masqueAccount'] as Map?;
     return PageBody(
       title: 'Account',
       lead:
@@ -79,7 +86,7 @@ class _WarpAccountPageState extends State<WarpAccountPage> {
                       children: [
                         OutlinedButton(onPressed: () => _import(a), child: const Text('Import profile…')),
                         FilledButton(
-                          onPressed: a.registering ? null : () => a.register(),
+                          onPressed: a.registering || !a.online ? null : () => a.register(),
                           child: Text(a.registering ? 'Registering…' : 'Register'),
                         ),
                       ],
@@ -109,7 +116,7 @@ class _WarpAccountPageState extends State<WarpAccountPage> {
                       children: [
                         OutlinedButton(onPressed: () => _import(a), child: const Text('Import…')),
                         OutlinedButton(
-                          onPressed: a.registering ? null : () => a.register(),
+                          onPressed: a.registering || !a.online ? null : () => a.register(),
                           child: Text(a.registering ? 'Registering…' : 'New account'),
                         ),
                         TextButton(
@@ -133,7 +140,7 @@ class _WarpAccountPageState extends State<WarpAccountPage> {
                       children: [
                         OutlinedButton(onPressed: () => _import(a, exit: true), child: const Text('Import…')),
                         OutlinedButton(
-                          onPressed: a.registering ? null : () => a.register(exit: true),
+                          onPressed: a.registering || !a.online ? null : () => a.register(exit: true),
                           child: const Text('Register'),
                         ),
                       ],
@@ -154,6 +161,33 @@ class _WarpAccountPageState extends State<WarpAccountPage> {
                   ),
                 ],
         ),
+        if (a.warp['masqueAvailable'] == true)
+          Section(
+            title: 'MASQUE device',
+            footer:
+                'MASQUE uses a device of its own, with a different kind of key. OpenAir registers it the first '
+                'time WARP connects over MASQUE.',
+            children: masque == null
+                ? [const Row2(title: 'None yet')]
+                : [
+                    Row2(
+                      title: 'Device',
+                      trailing: SelectableText('${masque['id']}', style: mono(context, color: p.muted)),
+                    ),
+                    Row2(
+                      title: 'Tunnel address',
+                      trailing: SelectableText('${masque['v4']}', style: mono(context)),
+                    ),
+                    Row2(
+                      title: 'Remove',
+                      subtitle: 'The next MASQUE connection registers a new one.',
+                      trailing: TextButton(
+                        onPressed: () => _remove(a, masque: true),
+                        child: Text('Remove', style: TextStyle(color: p.bad)),
+                      ),
+                    ),
+                  ],
+          ),
       ],
     );
   }

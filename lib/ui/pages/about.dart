@@ -32,6 +32,7 @@ class Credit {
 
 const credits = [
   Credit('ByeDPI', 'hufrea', 'MIT', 'The split proxy (ciadpi) behind Unblock.', 'https://github.com/hufrea/byedpi'),
+  Credit('usque', 'Diniboy1123', 'MIT', 'WARP over MASQUE.', 'https://github.com/Diniboy1123/usque'),
   Credit(
     'Xray-core',
     'Project X (XTLS)',
@@ -185,11 +186,11 @@ class AboutPage extends StatelessWidget {
                   ? null
                   : v != null
                   ? FilledButton(
-                      onPressed: a.installing ? null : a.installUpdate,
+                      onPressed: a.installing || !a.online ? null : a.installUpdate,
                       child: Text(Platform.isAndroid ? 'Download' : 'Update'),
                     )
                   : OutlinedButton(
-                      onPressed: appVersion.isEmpty ? null : a.checkForUpdate,
+                      onPressed: appVersion.isEmpty || !a.online ? null : a.checkForUpdate,
                       child: const Text('Check now'),
                     ),
             ),

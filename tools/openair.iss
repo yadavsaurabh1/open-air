@@ -129,7 +129,7 @@ begin
   except
   end;
   if WaitForEngine(15) then exit;
-  ShellExec('runas', ExpandConstant('{sys}\taskkill.exe'), '/f /im openair-engine.exe /im openair-divert.exe /im xray.exe /im ciadpi.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  ShellExec('runas', ExpandConstant('{sys}\taskkill.exe'), '/f /im openair-engine.exe /im openair-divert.exe /im xray.exe /im usque.exe /im ciadpi.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
   WaitForEngine(5);
 end;
 

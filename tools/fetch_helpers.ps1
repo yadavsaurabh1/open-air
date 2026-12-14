@@ -14,13 +14,18 @@
 #    You should have received a copy of the GNU General Public License
 #    along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-# Downloads Xray, ByeDPI, Wintun and WinDivert for Windows into build\helpers\windows.
+# Downloads Xray, usque, ByeDPI, Wintun and WinDivert for Windows into build\helpers\windows.
 # The Windows build runs this on its own when the files are missing.
 #   powershell -ExecutionPolicy Bypass -File tools\fetch_helpers.ps1
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $XrayVersion = 'v26.11.9'
 $ByeDpiVersion = '0.17.3'
+$UsqueVersion = '5.0.0'
+$UsqueSha256 = @{
+  amd64 = '0d0f9d9083386a3e73922839d9ade8bcdd1347d12534a5b944e1850865484dd3'
+  arm64 = '8c20edf97429bc94991bacb95f8569d3869a3b840078b7d1bcce5b6a2ba924f7'
+}
 $WintunSha256 = '07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51'
 $WinDivertVersion = '2.2.2'
 $WinDivertSha256 = '63cb41763bb4b20f600b6de04e991a9c2be73279e317d4d82f237b150c5f3f15'
@@ -52,6 +57,12 @@ $arm = $env:PROCESSOR_ARCHITECTURE -eq 'ARM64'
 $asset = if ($arm) { 'Xray-windows-arm64-v8a.zip' } else { 'Xray-windows-64.zip' }
 $dir = Get-Zip "https://github.com/XTLS/Xray-core/releases/download/$XrayVersion/$asset" 'xray'
 Copy-Item (Join-Path $dir 'xray.exe') $out -Force
+
+# usque: WARP over MASQUE
+$usqueArch = if ($arm) { 'arm64' } else { 'amd64' }
+$dir = Get-Zip "https://github.com/Diniboy1123/usque/releases/download/v$UsqueVersion/usque_$($UsqueVersion)_windows_$usqueArch.zip" 'usque'
+Assert-Sha256 (Join-Path $work 'usque.zip') $UsqueSha256[$usqueArch]
+Copy-Item (Join-Path $dir 'usque.exe') $out -Force
 
 $name = "byedpi-$($ByeDpiVersion.Substring(2))-x86_64-w64.zip"
 $dir = Get-Zip "https://github.com/hufrea/byedpi/releases/download/v$ByeDpiVersion/$name" 'byedpi'

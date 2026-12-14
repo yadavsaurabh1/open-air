@@ -18,8 +18,9 @@ Steam, Epic, Riot, Roblox and most of the web come back with just this.
 **WARP** is for whatever Unblock can't reach. It's a WireGuard tunnel to Cloudflare's free WARP network, carried by [Xray](https://github.com/XTLS/Xray-core). The network sees a single encrypted stream and nothing else. It's a little slower, because everything takes a detour through Cloudflare. For when the network fights back, it also has:
 
 - a scanner that hunts for WARP servers the network hasn't blocked yet
-- disguise packets that hide the WireGuard handshake
+- three protocols: AmneziaWG (WireGuard behind disguise packets, the default), plain WireGuard, and MASQUE through [usque](https://github.com/Diniboy1123/usque), which hides the tunnel inside HTTP/3 or HTTP/2 on port 443
 - WARP in WARP, which chains two accounts for a second exit address
+- reconnecting by itself when the Wi-Fi drops and comes back
 
 Both switches can cover the whole device, or only the apps you point at OpenAir's proxy port.
 
@@ -48,7 +49,7 @@ You need Flutter 3.50 or newer, plus git, curl, make and a C compiler. Android a
 flutter build macos      # or windows, linux, apk
 ```
 
-`openair-divert` is plain C and builds with the app. OpenAir also leans on helper programs that aren't checked in: `ciadpi` (ByeDPI), `xray`, WinDivert and Wintun on Windows, and `hev-socks5-tunnel` on Android. The first build on each platform fetches them with `tools/fetch_helpers.sh`, or `tools/fetch_helpers.ps1` on Windows. It keeps them in `build/helpers/<platform>/` or `android/app/src/main/jniLibs/` and reuses them after that. Delete the folder if you want fresh versions.
+`openair-divert` is plain C and builds with the app. OpenAir also leans on helper programs that aren't checked in: `ciadpi` (ByeDPI), `xray`, `usque`, WinDivert and Wintun on Windows, and `hev-socks5-tunnel` on Android. The first build on each platform fetches them with `tools/fetch_helpers.sh`, or `tools/fetch_helpers.ps1` on Windows. It keeps them in `build/helpers/<platform>/` or `android/app/src/main/jniLibs/` and reuses them after that. Delete the folder if you want fresh versions.
 
 Each build recompiles the engine when its code changes and packs everything into the app:
 

@@ -194,6 +194,8 @@ class WarpSettings {
   List<String> locations; // colo codes; empty = anywhere
   bool strictLocation;
   String endpoint; // auto | ip:port
+  String protocol; // awg | wireguard | masque
+  String masqueTransport; // auto | h3 | h2
   String disguise; // a noise preset name, or custom
   List<String> customPackets;
   String customMode; // raw | knocker | quic
@@ -214,6 +216,8 @@ class WarpSettings {
     List<String>? locations,
     this.strictLocation = false,
     this.endpoint = 'auto',
+    this.protocol = 'awg',
+    this.masqueTransport = 'auto',
     this.disguise = 'awg',
     List<String>? customPackets,
     this.customMode = 'raw',
@@ -240,6 +244,8 @@ class WarpSettings {
     'locations': locations,
     'strictLocation': strictLocation,
     'endpoint': endpoint,
+    'protocol': protocol,
+    'masqueTransport': masqueTransport,
     'disguise': disguise,
     'customPackets': customPackets,
     'customMode': customMode,
@@ -258,6 +264,10 @@ class WarpSettings {
 
   factory WarpSettings.fromJson(Map<String, dynamic> j) {
     final d = WarpSettings();
+    var disguise = j['disguise'] ?? d.disguise;
+    // Before protocols existed, plain WireGuard was the 'none' disguise.
+    final protocol = j['protocol'] ?? (disguise == 'none' ? 'wireguard' : d.protocol);
+    if (disguise == 'none') disguise = d.disguise;
     return WarpSettings(
       enabled: j['enabled'] ?? d.enabled,
       applyTo: j['applyTo'] ?? d.applyTo,
@@ -265,7 +275,9 @@ class WarpSettings {
       locations: (j['locations'] as List?)?.cast<String>(),
       strictLocation: j['strictLocation'] ?? d.strictLocation,
       endpoint: j['endpoint'] ?? d.endpoint,
-      disguise: j['disguise'] ?? d.disguise,
+      protocol: protocol,
+      masqueTransport: j['masqueTransport'] ?? d.masqueTransport,
+      disguise: disguise,
       customPackets: (j['customPackets'] as List?)?.cast<String>(),
       customMode: j['customMode'] ?? d.customMode,
       customCount: j['customCount'] ?? d.customCount,

@@ -30,13 +30,17 @@ class WarpServersPage extends StatelessWidget {
     final scanning = a.warp['scanning'] == true;
     final results = [for (final r in (a.warp['scan'] as List? ?? const [])) Map<String, dynamic>.from(r)];
     final auto = w.endpoint == 'auto';
-    final hasAccount = a.warp['account'] != null;
+    final hasAccount = a.warp['account'] != null && w.protocol != 'masque';
     return PageBody(
       title: 'Servers',
       lead:
           'WARP answers on many Cloudflare addresses and ports. OpenAir first tries the ones known to work, '
           'then, like Hiddify, scans Cloudflare\'s WARP ranges with real WireGuard handshakes.',
       children: [
+        if (w.protocol == 'masque')
+          const Note(
+            'These are WireGuard servers, for AmneziaWG and WireGuard. MASQUE always uses its one address.',
+          ),
         Section(
           title: 'Which server',
           children: [
@@ -110,11 +114,11 @@ class WarpServersPage extends StatelessWidget {
                     ? [OutlinedButton(onPressed: () => a.run('/warp/scan/stop'), child: const Text('Stop'))]
                     : [
                         OutlinedButton(
-                          onPressed: hasAccount ? () => a.run('/warp/scan', {'deep': false}) : null,
+                          onPressed: hasAccount && a.online ? () => a.run('/warp/scan', {'deep': false}) : null,
                           child: const Text('Known servers'),
                         ),
                         FilledButton(
-                          onPressed: hasAccount ? () => a.run('/warp/scan', {'deep': true}) : null,
+                          onPressed: hasAccount && a.online ? () => a.run('/warp/scan', {'deep': true}) : null,
                           child: const Text('Deep scan'),
                         ),
                       ],

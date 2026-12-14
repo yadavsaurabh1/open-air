@@ -95,7 +95,7 @@ class Palette extends ThemeExtension<Palette> {
 
   Color forState(String? state) => switch (state) {
     'on' => good,
-    'starting' || 'connecting' => wait,
+    'starting' || 'connecting' || 'waiting' => wait,
     'failed' || 'needs-account' => bad,
     _ => idle,
   };

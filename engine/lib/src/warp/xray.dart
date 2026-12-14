@@ -21,6 +21,7 @@ import 'dart:io';
 
 import '../settings.dart';
 import 'account.dart';
+import 'masque.dart';
 import 'noise.dart';
 import 'quic.dart';
 
@@ -154,19 +155,47 @@ const privateRanges = [
   'ff00::/8',
 ];
 
+/// Android: the VPN's DNS server. hev-socks5-tunnel hands queries to it to the SOCKS port like any
+/// other UDP, and Xray answers them itself with real IPv4 addresses (and nothing for other types).
+/// Apps then talk to real addresses, which P2P apps need: they log in to a server by name and reach
+/// the camera or peer from the same socket.
+const vpnDns = '198.18.0.2';
+
+const vpnDnsOutbound = {
+  'tag': 'dns-out',
+  'protocol': 'dns',
+  'settings': {
+    'rules': [
+      {'action': 'return', 'qType': 28},
+    ],
+  },
+};
+
+const vpnDnsRule = {
+  'inboundTag': ['socks'],
+  'ip': ['$vpnDns/32'],
+  'port': '53',
+  'outboundTag': 'dns-out',
+};
+
 /// [exit]: a second account reached through the first tunnel (WARP in WARP).
 /// [tun]: also take over the whole device. Xray binds its own sockets to the real interface, so
 /// the tunnel's packets never loop back in. Local networks and [exclude]d apps go around WARP.
+/// [masque]: the tunnel is usque's SOCKS port, not a WireGuard peer. usque is its own program, so
+/// on a TUN its packets to Cloudflare are sent around the tunnel by address.
 Future<Map<String, dynamic>> xrayConfig(
-  WarpAccount a,
+  WarpAccount? a,
   WarpSettings w,
   String endpoint,
   int port,
   Noise noise, {
   WarpAccount? exit,
   bool tun = false,
+  (MasqueAccount, int)? masque,
+  bool? android,
 }) async {
-  final noises = await xrayNoises(noise);
+  android ??= Platform.isAndroid;
+  final noises = masque != null ? const <Map<String, String>>[] : await xrayNoises(noise);
   final out = exit != null ? 'exit' : 'warp';
   return {
     'log': {'loglevel': 'warning', 'access': 'none'},
@@ -193,11 +222,30 @@ Future<Map<String, dynamic>> xrayConfig(
     ],
     'outbounds': [
       if (exit != null) _wg('exit', exit, '162.159.192.1:2408', w.mtu - 80, via: 'warp'),
-      _wg('warp', a, endpoint, w.mtu, noise: noises),
+      if (masque != null)
+        {
+          'tag': 'warp',
+          'protocol': 'socks',
+          'settings': {
+            'servers': [
+              {'address': '127.0.0.1', 'port': masque.$2},
+            ],
+          },
+        }
+      else
+        _wg('warp', a!, endpoint, w.mtu, noise: noises),
       {'tag': 'direct', 'protocol': 'freedom'},
+      if (android) vpnDnsOutbound,
     ],
     'routing': {
       'rules': [
+        if (android) vpnDnsRule,
+        if (tun && masque != null)
+          {
+            'inboundTag': ['tun'],
+            'ip': masque.$1.endpoints,
+            'outboundTag': 'direct',
+          },
         if (tun)
           {
             'inboundTag': ['tun'],

@@ -99,7 +99,7 @@ class Api {
         await engine.setAccount(WarpAccount.fromConf(j['conf'] as String), exit: j['exit'] == true);
         return engine.state();
       case ('POST', '/warp/remove'):
-        await engine.removeAccount(exit: j['exit'] == true);
+        await (j['masque'] == true ? engine.removeMasque() : engine.removeAccount(exit: j['exit'] == true));
         return engine.state();
       case ('POST', '/check'):
         return await engine.check(j['host'] as String);

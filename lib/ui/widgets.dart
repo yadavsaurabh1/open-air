@@ -20,6 +20,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../core/app_state.dart';
 import 'theme.dart';
 
 class PageBody extends StatelessWidget {
@@ -34,6 +35,7 @@ class PageBody extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = Palette.of(context);
     final wide = MediaQuery.sizeOf(context).width >= 720;
+    final offline = !AppScope.of(context).online;
     return ListView(
       padding: EdgeInsets.fromLTRB(wide ? 32 : 16, wide ? 28 : 4, wide ? 32 : 16, 40),
       children: [
@@ -60,6 +62,12 @@ class PageBody extends StatelessWidget {
             ),
           ),
         const SizedBox(height: 14),
+        if (offline)
+          const Note(
+            'No network connection. Buttons that need the internet are off until it is back, '
+            'and OpenAir reconnects by itself then.',
+            warn: true,
+          ),
         for (final c in children) c,
       ],
     );

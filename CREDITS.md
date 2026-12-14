@@ -9,6 +9,7 @@ OpenAir runs these programs, uses these libraries, or learned from these project
 | [ByeDPI](https://github.com/hufrea/byedpi) | hufrea | MIT | `ciadpi`, the split proxy behind Unblock |
 | [WinDivert](https://github.com/basil00/WinDivert) | Basil (reqrypt.org) | LGPL-3.0 / GPL-3.0 | The signed driver `openair-divert` uses to disguise connections at the packet level on Windows |
 | [Xray-core](https://github.com/XTLS/Xray-core) | Project X (XTLS) | MPL-2.0 | The WireGuard client, and the finalmask noise that disguises WARP |
+| [usque](https://github.com/Diniboy1123/usque) | Diniboy1123 | MIT | The MASQUE client: WARP over HTTP/3 or HTTP/2 |
 | [hev-socks5-tunnel](https://github.com/heiher/hev-socks5-tunnel) | heiher | MIT | Turns the Android VPN into SOCKS connections |
 | [Wintun](https://www.wintun.net) | WireGuard LLC | Prebuilt binaries license | The network adapter Xray uses for system-wide WARP on Windows |
 

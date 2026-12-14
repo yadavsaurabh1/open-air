@@ -6,4 +6,4 @@ The network side of OpenAir: the split proxy, the DNS fix and WARP. Every platfo
 dart run bin/openair_engine.dart serve --data DIR --bin DIR [--port N] --token T [--no-system]
 ```
 
-`--bin` is the folder that holds `ciadpi` and `xray`; see `tools/fetch_helpers.sh`.
+`--bin` is the folder that holds `ciadpi`, `xray` and `usque`; see `tools/fetch_helpers.sh`.

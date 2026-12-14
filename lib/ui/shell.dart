@@ -32,7 +32,7 @@ import 'pages/setup.dart';
 import 'pages/unblock.dart';
 import 'pages/warp.dart';
 import 'pages/warp_account.dart';
-import 'pages/warp_disguise.dart';
+import 'pages/warp_protocol.dart';
 import 'pages/warp_servers.dart';
 import 'status.dart';
 import 'theme.dart';
@@ -46,8 +46,8 @@ enum Spot {
   dns('DNS fix'),
   unblockExclude('Excluded apps'),
   warp('WARP'),
+  warpProtocol('Protocol'),
   warpServers('Servers'),
-  warpDisguise('Disguise'),
   warpAccount('Account'),
   warpExclude('Excluded apps'),
   check('Site check'),
@@ -66,8 +66,8 @@ Widget pageFor(Spot s) => switch (s) {
   Spot.dns => const DnsPage(),
   Spot.unblockExclude => const ExcludePage(warp: false),
   Spot.warp => const WarpPage(),
+  Spot.warpProtocol => const WarpProtocolPage(),
   Spot.warpServers => const WarpServersPage(),
-  Spot.warpDisguise => const WarpDisguisePage(),
   Spot.warpAccount => const WarpAccountPage(),
   Spot.warpExclude => const ExcludePage(warp: true),
   Spot.check => const CheckPage(),
@@ -313,8 +313,8 @@ class Sidebar extends StatelessWidget {
           sub: wide ? null : warpLine(a),
           trailing: Toggle(w.enabled, (v) => a.change((s) => s.warp.enabled = v)),
         ),
+        item(Spot.warpProtocol, depth: 1),
         item(Spot.warpServers, depth: 1),
-        item(Spot.warpDisguise, depth: 1),
         item(Spot.warpExclude, depth: 1),
         item(Spot.warpAccount, depth: 1, last: true),
         Padding(
@@ -411,8 +411,8 @@ class _PhoneHome extends StatelessWidget {
                       onChanged: (v) => a.change((s) => s.warp.enabled = v),
                       onTap: () => go(Spot.warp),
                     ),
+                    link(Spot.warpProtocol, Icons.masks_rounded),
                     link(Spot.warpServers, Icons.public_rounded),
-                    link(Spot.warpDisguise, Icons.masks_rounded),
                     link(Spot.warpExclude, Icons.apps_rounded),
                     link(Spot.warpAccount, Icons.person_rounded),
                   ],

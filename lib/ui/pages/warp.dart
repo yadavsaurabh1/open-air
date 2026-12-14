@@ -23,6 +23,7 @@ import '../status.dart';
 import '../theme.dart';
 import '../widgets.dart';
 import 'unblock.dart';
+import 'warp_protocol.dart';
 
 const _regions = {
   'India': ['BOM', 'DEL', 'CCU', 'MAA', 'BLR', 'HYD', 'AMD', 'COK', 'NAG', 'PAT', 'IXC', 'BBI'],
@@ -44,6 +45,12 @@ class WarpPage extends StatelessWidget {
     final t = a.trace;
     final android = a.platform == 'android';
     final systemNote = '${ws['systemNote'] ?? ''}';
+    final masque = w.protocol == 'masque';
+    final how = switch (protocolInUse(ws)) {
+      'masque' => 'MASQUE over ${ws['transport'] == 'h2' ? 'HTTP/2' : 'HTTP/3'}',
+      'wireguard' => 'WireGuard',
+      _ => noiseLabels[ws['disguise']] ?? '${ws['disguise']}',
+    };
     return PageBody(
       title: 'WARP',
       lead:
@@ -52,7 +59,7 @@ class WarpPage extends StatelessWidget {
           'but it can be a little slower.',
       trailing: Toggle(w.enabled, (v) => a.change((s) => s.warp.enabled = v)),
       children: [
-        if (ws['account'] == null)
+        if (ws['account'] == null && !masque)
           Note('WARP needs an account. Open Account to get one; it takes a few seconds.', warn: true),
         Section(
           children: [
@@ -60,7 +67,10 @@ class WarpPage extends StatelessWidget {
               title: 'Status',
               below: StatusLine(w.enabled ? '${ws['state']}' : 'off', w.enabled ? warpLine(a) : 'Off'),
               trailing: w.enabled && ws['state'] != 'connecting'
-                  ? OutlinedButton(onPressed: () => a.run('/warp/reconnect'), child: const Text('Reconnect'))
+                  ? OutlinedButton(
+                      onPressed: a.online ? () => a.run('/warp/reconnect') : null,
+                      child: const Text('Reconnect'),
+                    )
                   : null,
             ),
             if (ws['state'] == 'on' && t != null) ...[
@@ -72,59 +82,69 @@ class WarpPage extends StatelessWidget {
               ),
               Row2(
                 title: 'Server',
-                trailing: SelectableText(
-                  '${ws['endpoint']} · ${noiseLabels[ws['disguise']] ?? ws['disguise']}',
-                  style: mono(context, color: p.muted),
-                ),
+                trailing: SelectableText('${ws['endpoint']} · $how', style: mono(context, color: p.muted)),
               ),
             ],
           ],
         ),
-        Section(
-          title: 'Location',
-          footer:
-              'Cloudflare picks the data centre from your network\'s routing, so OpenAir tries different '
-              'addresses until one lands where you want. Pick none to take whatever is fastest.',
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  for (final r in _regions.entries) ...[
-                    Text(
-                      r.key,
-                      style: TextStyle(fontSize: 12, color: p.muted, fontWeight: FontWeight.w600),
-                    ),
-                    const SizedBox(height: 6),
-                    Wrap(
-                      spacing: 6,
-                      runSpacing: 6,
-                      children: [
-                        for (final code in r.value)
-                          _Chip(
-                            label: colos[code] ?? code,
-                            selected: w.locations.contains(code),
-                            onTap: () => a.change((s) {
-                              final l = s.warp.locations;
-                              l.contains(code) ? l.remove(code) : l.add(code);
-                            }),
-                          ),
-                      ],
-                    ),
-                    const SizedBox(height: 12),
-                  ],
-                ],
+        if (masque)
+          const Section(
+            title: 'Location',
+            children: [
+              Row2(
+                title: 'Picked by Cloudflare',
+                subtitle:
+                    'MASQUE has a single address, so the data centre is whichever one your network reaches. '
+                    'AmneziaWG and WireGuard can choose.',
               ),
-            ),
-            SwitchRow(
-              title: 'Only these places',
-              subtitle: 'Stay off instead of connecting somewhere else when none of them is reachable.',
-              value: w.strictLocation,
-              onChanged: (v) => a.change((s) => s.warp.strictLocation = v),
-            ),
-          ],
-        ),
+            ],
+          )
+        else
+          Section(
+            title: 'Location',
+            footer:
+                'Cloudflare picks the data centre from your network\'s routing, so OpenAir tries different '
+                'addresses until one lands where you want. Pick none to take whatever is fastest.',
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    for (final r in _regions.entries) ...[
+                      Text(
+                        r.key,
+                        style: TextStyle(fontSize: 12, color: p.muted, fontWeight: FontWeight.w600),
+                      ),
+                      const SizedBox(height: 6),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: [
+                          for (final code in r.value)
+                            _Chip(
+                              label: colos[code] ?? code,
+                              selected: w.locations.contains(code),
+                              onTap: () => a.change((s) {
+                                final l = s.warp.locations;
+                                l.contains(code) ? l.remove(code) : l.add(code);
+                              }),
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                    ],
+                  ],
+                ),
+              ),
+              SwitchRow(
+                title: 'Only these places',
+                subtitle: 'Stay off instead of connecting somewhere else when none of them is reachable.',
+                value: w.strictLocation,
+                onChanged: (v) => a.change((s) => s.warp.strictLocation = v),
+              ),
+            ],
+          ),
         Section(
           title: 'Use it for',
           footer: android
@@ -168,11 +188,17 @@ class WarpPage extends StatelessWidget {
           title: 'More',
           children: [
             Row2(
-              title: 'Servers and scanning',
-              onTap: () => Shell.go(context, Spot.warpServers),
+              title: 'Protocol',
+              subtitle: protocolLabels[w.protocol],
+              onTap: () => Shell.go(context, Spot.warpProtocol),
               trailing: const Chevron(),
             ),
-            Row2(title: 'Disguise', onTap: () => Shell.go(context, Spot.warpDisguise), trailing: const Chevron()),
+            if (!masque)
+              Row2(
+                title: 'Servers and scanning',
+                onTap: () => Shell.go(context, Spot.warpServers),
+                trailing: const Chevron(),
+              ),
             Row2(title: 'Account', onTap: () => Shell.go(context, Spot.warpAccount), trailing: const Chevron()),
             Row2(
               title: 'Proxy port',

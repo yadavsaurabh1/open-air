@@ -406,6 +406,9 @@ class AppState extends ChangeNotifier {
   Map<String, dynamic>? get traffic => raw['traffic'] == null ? null : Map<String, dynamic>.from(raw['traffic']);
   Map<String, dynamic>? get trace => warp['trace'] == null ? null : Map<String, dynamic>.from(warp['trace']);
   String get platform => raw['platform'] ?? Platform.operatingSystem;
+
+  /// False while the device has no network: actions that need one are turned off.
+  bool get online => (raw['network'] as Map?)?['online'] != false;
 }
 
 class AppScope extends InheritedNotifier<AppState> {

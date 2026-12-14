@@ -220,6 +220,7 @@ const noiseLabels = {
 };
 
 Noise noiseFor(WarpSettings w) {
+  if (w.protocol == 'wireguard') return noisePresets['none']!;
   if (w.disguise != 'custom') return noisePresets[w.disguise] ?? noisePresets['awg']!;
   return Noise(
     'custom',
@@ -235,6 +236,7 @@ Noise noiseFor(WarpSettings w) {
 /// Configured disguise first, then the rest in Hiddify's order.
 List<Noise> noiseOrder(WarpSettings w) {
   final first = noiseFor(w);
+  if (w.protocol == 'wireguard') return [first];
   return [
     first,
     for (final n in noisePresets.values)

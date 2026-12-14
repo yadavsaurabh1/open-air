@@ -28,7 +28,17 @@ String warpLine(AppState a) {
     case 'connecting':
       return note.isEmpty ? 'Connecting…' : '$note…';
     case 'failed':
-      return note;
+      final retry = DateTime.tryParse('${w['retryAt'] ?? ''}');
+      if (retry == null) return note;
+      final s = retry.difference(DateTime.now()).inSeconds;
+      final when = s < 5
+          ? 'now'
+          : s < 90
+          ? 'in $s s'
+          : 'in ${(s / 60).round()} min';
+      return '$note Trying again $when.';
+    case 'waiting':
+      return 'Waiting for the network to come back';
     case 'needs-account':
       return 'Needs a WARP account';
     default:
@@ -41,6 +51,7 @@ String unblockState(AppState a) {
   if (!u.enabled) return 'off';
   final states = [if (u.proxy.enabled) a.proxy['state'], if (u.dns.enabled) a.dns['state']];
   if (states.isEmpty) return 'off';
+  if (!a.online) return 'waiting';
   if (states.contains('failed')) return 'failed';
   if (states.every((s) => s == 'on')) return 'on';
   return 'starting';
@@ -50,6 +61,7 @@ String unblockLine(AppState a) {
   final u = a.settings.unblock;
   if (!u.enabled) return 'Off';
   if (!u.proxy.enabled && !u.dns.enabled) return 'On, but both parts are switched off';
+  if (!a.online) return 'Waiting for the network';
   final bad = [
     if (u.proxy.enabled && a.proxy['state'] == 'failed') a.proxy['note'],
     if (u.dns.enabled && a.dns['state'] == 'failed') a.dns['note'],
@@ -62,6 +74,7 @@ String unblockLine(AppState a) {
 }
 
 String overallLine(AppState a) {
+  if (!a.online) return 'No network connection';
   final parts = <String>[];
   if (a.settings.unblock.enabled) parts.add(unblockState(a) == 'on' ? 'Unblocking' : 'Unblock starting');
   if (a.settings.warp.enabled) {
@@ -78,6 +91,7 @@ String overallLine(AppState a) {
 String overallState(AppState a) {
   final s = [if (a.settings.unblock.enabled) unblockState(a), if (a.settings.warp.enabled) '${a.warp['state']}'];
   if (s.isEmpty) return 'off';
+  if (!a.online) return 'waiting';
   if (s.contains('failed') || s.contains('needs-account')) return 'failed';
   if (s.every((x) => x == 'on')) return 'on';
   return 'starting';

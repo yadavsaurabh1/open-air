@@ -15,7 +15,7 @@
 #    You should have received a copy of the GNU General Public License
 #    along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-# Downloads Xray and builds ByeDPI (and hev-socks5-tunnel for Android) for OpenAir.
+# Downloads Xray and usque and builds ByeDPI (and hev-socks5-tunnel for Android) for OpenAir.
 # Builds run this on their own when the files are missing; the engine itself is compiled by the build.
 #   tools/fetch_helpers.sh macos | linux | android
 # Desktop output goes to build/helpers/<platform>; Android output to android/app/src/main/jniLibs.
@@ -24,6 +24,7 @@ set -e
 XRAY_VERSION=v26.11.9
 BYEDPI_VERSION=v0.17.3
 HEV_VERSION=2.21.0
+USQUE_VERSION=5.0.0
 
 target="${1:-$(uname -s | tr '[:upper:]' '[:lower:]' | sed 's/darwin/macos/')}"
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -35,6 +36,22 @@ xray() { # <release asset> <destination>
   curl -fL --retry 3 -o "$work/xray.zip" "https://github.com/XTLS/Xray-core/releases/download/$XRAY_VERSION/$1"
   unzip -oq "$work/xray.zip" xray -d "$work/xray"
   install -m 755 "$work/xray/xray" "$2"
+}
+
+usque() { # <os_arch> <destination>
+  case $1 in
+    darwin_arm64) sum=839cf55b34e16ea3b5746c5a097b569f3f89302681cd1cf293e42d5928ec6fa0 ;;
+    darwin_amd64) sum=c8e9e9aafdda82d3c38a1a18032dc59d47fcd520e280e88bd9aa599e34a495a9 ;;
+    linux_amd64) sum=5a59df1db181e4bb3b8f362534c033d5a547477656c231b6bea906b01ce7be72 ;;
+    linux_arm64) sum=8139041c0eaf372c2dd5408c3be0bfee56b736d50aba4d03ef1856b135783531 ;;
+    android_arm64) sum=de7de253e0446fd74e74f6b434db12e37ccbf72384e29a763921b228b81e9e9a ;;
+  esac
+  rm -rf "$work/usque" && mkdir -p "$work/usque"
+  curl -fL --retry 3 -o "$work/usque.zip" \
+    "https://github.com/Diniboy1123/usque/releases/download/v$USQUE_VERSION/usque_${USQUE_VERSION}_$1.zip"
+  echo "$sum  $work/usque.zip" | shasum -a 256 -c - >/dev/null || { echo "usque_$1.zip checksum mismatch"; exit 1; }
+  unzip -oq "$work/usque.zip" usque -d "$work/usque"
+  install -m 755 "$work/usque/usque" "$2"
 }
 
 byedpi() { # [make args...]
@@ -49,10 +66,13 @@ case "$target" in
     arch="$(uname -m)"
     if [ "$target" = macos ]; then
       [ "$arch" = arm64 ] && asset=Xray-macos-arm64-v8a.zip || asset=Xray-macos-64.zip
+      [ "$arch" = arm64 ] && masque=darwin_arm64 || masque=darwin_amd64
     else
       [ "$arch" = aarch64 ] && asset=Xray-linux-arm64-v8a.zip || asset=Xray-linux-64.zip
+      [ "$arch" = aarch64 ] && masque=linux_arm64 || masque=linux_amd64
     fi
     xray "$asset" "$out/xray"
+    usque "$masque" "$out/usque"
     byedpi
     install -m 755 "$work/byedpi/ciadpi" "$out/ciadpi"
     echo "Done: $out"
@@ -66,11 +86,13 @@ case "$target" in
 
     for abi in arm64-v8a x86_64; do
       case $abi in
-        arm64-v8a) triple=aarch64-linux-android26; asset=Xray-android-arm64-v8a.zip ;;
-        x86_64) triple=x86_64-linux-android26; asset=Xray-android-amd64.zip ;;
+        arm64-v8a) triple=aarch64-linux-android26; asset=Xray-android-arm64-v8a.zip; masque=android_arm64 ;;
+        # usque has no x86_64 Android build, and Android won't run its Linux one (not PIE): no MASQUE there
+        x86_64) triple=x86_64-linux-android26; asset=Xray-android-amd64.zip; masque= ;;
       esac
       mkdir -p "$libs/$abi"
       xray "$asset" "$libs/$abi/libxray.so"
+      [ -z "$masque" ] || usque "$masque" "$libs/$abi/libusque.so"
       byedpi CC="$cc/$triple-clang"
       install -m 755 "$work/byedpi/ciadpi" "$libs/$abi/libciadpi.so"
     done

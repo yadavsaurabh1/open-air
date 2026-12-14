@@ -33,12 +33,13 @@ import 'traffic.dart';
 import 'update.dart';
 import 'warp/account.dart';
 import 'warp/handshake.dart';
+import 'warp/masque.dart';
 import 'warp/noise.dart';
 import 'warp/scanner.dart';
 import 'warp/trace.dart';
 import 'warp/xray.dart';
 
-const engineVersion = '0.2.11';
+const engineVersion = '0.3.0';
 
 /// Owns everything that runs: the split proxy, the DNS fix, WARP, and the system settings that
 /// point the device at them. [apply] makes reality match [settings].
@@ -52,6 +53,7 @@ class Engine {
   Settings settings;
   WarpAccount? account;
   WarpAccount? exitAccount;
+  MasqueAccount? masqueAccount;
 
   Runner? _proxy;
   List<String> _proxyArgs = const [];
@@ -60,6 +62,8 @@ class Engine {
   Runner? _front;
   String _frontKey = '';
   Runner? _xray;
+  Runner? _usque;
+  bool _masqueH2 = false;
   String? _xrayEndpoint;
   Noise? _noise;
   String _warpKey = '';
@@ -90,6 +94,15 @@ class Engine {
   Timer? _monitor;
   int _warpFailures = 0;
 
+  // the network itself: no usable address means there is nothing to connect to
+  bool online = true;
+  DateTime? offlineSince;
+  Timer? _netWatch;
+  String? _netKey, _netPending;
+  bool _netBusy = false;
+  DateTime? _retryAt;
+  int _retryStep = 0;
+
   final Updater updater;
 
   /// Runs as the macOS or Linux service from its own root-owned folder, so it may replace its files.
@@ -106,7 +119,9 @@ class Engine {
     }
     account = WarpAccount.load(_accountPath);
     exitAccount = WarpAccount.load(_exitPath);
+    masqueAccount = MasqueAccount.load(_masquePath);
     _trafficTimer = Timer.periodic(const Duration(seconds: 1), (_) => _sampleTraffic());
+    _netWatch = Timer.periodic(const Duration(seconds: 3), (_) => _watchNetwork());
     if (checkUpdates) updater.start();
   }
 
@@ -139,6 +154,8 @@ class Engine {
   String get _accountPath => _p('warp-account.json');
   String get _exitPath => _p('warp-account-2.json');
   String get _lastPath => _p('warp-last.json');
+  String get _masquePath => _p('warp-masque.json');
+  String get _lastMasquePath => _p('warp-last-masque.json');
   String _p(String name) => '$dataDir${Platform.pathSeparator}$name';
   String _bin(String name) =>
       exeFor?.call(name) ?? '$binDir${Platform.pathSeparator}$name${Platform.isWindows ? '.exe' : ''}';
@@ -164,6 +181,8 @@ class Engine {
   Future<void> update(Settings next) => _serial(() async {
     settings = next;
     _divertDeclined = false;
+    _retryStep = 0;
+    _retryAt = null;
     _save();
     await _apply();
   });
@@ -174,32 +193,110 @@ class Engine {
   bool _systemWide(String applyTo) => Platform.isAndroid || applyTo == 'system';
 
   String? _direct;
-  Timer? _addressWatch;
-  String _addresses = '';
 
-  Future<String> _localAddresses() async {
-    final all = await NetworkInterface.list(type: InternetAddressType.IPv4);
-    // without our own TUN, which comes and goes with the settings
-    final mine = all.expand((i) => i.addresses.map((a) => a.address)).where((a) => !a.startsWith('172.19.0.'));
-    return (mine.toList()..sort()).join(',');
+  static final _virtual = RegExp(
+    r'^(lo|utun|tun|tap|wg|bridge|awdl|llw|anpi|vmenet|vboxnet|vmnet|docker|br-|virbr|veth|zt|tailscale|'
+    r'vEthernet|VirtualBox|VMware|Loopback)',
+    caseSensitive: false,
+  );
+
+  /// The real adapters' IPv4 addresses, or null when none of them has a usable address.
+  /// Global IPv6 counts as being online, but only IPv4 marks a change of network: IPv6 privacy
+  /// addresses rotate on their own.
+  Future<String?> _networkKey() async {
+    try {
+      final v4 = <String>[];
+      var v6 = false;
+      for (final i in await NetworkInterface.list(includeLinkLocal: false)) {
+        if (_virtual.hasMatch(i.name)) continue;
+        for (final a in i.addresses) {
+          final ip = a.address;
+          if (a.isLoopback || a.isLinkLocal) continue;
+          if (a.type == InternetAddressType.IPv4) {
+            if (ip.startsWith('169.254.') || ip.startsWith('172.19.0.') || ip.startsWith('198.18.0.')) continue;
+            v4.add(ip);
+          } else if (!ip.startsWith('fc00::') && !ip.startsWith('fdfe:dcba:9876:')) {
+            v6 = true;
+          }
+        }
+      }
+      if (v4.isEmpty && !v6) return null;
+      return (v4..sort()).join(',');
+    } catch (_) {
+      return _netKey ?? '';
+    }
   }
 
-  /// The split proxy is tied to one adapter address, so set things up again when the network changes.
-  void _watchAddresses(bool on) {
-    if (!on) {
-      _addressWatch?.cancel();
-      _addressWatch = null;
+  /// Every few seconds: notice the network going away, coming back or changing, and retry a failed
+  /// WARP with growing pauses. A change has to show twice in a row, so a flapping Wi-Fi settles first.
+  Future<void> _watchNetwork() async {
+    if (_netBusy) return;
+    _netBusy = true;
+    try {
+      final key = await _networkKey();
+      final sample = key ?? '-';
+      if (_netKey == null) {
+        _netKey = sample;
+        online = key != null;
+        offlineSince = online ? null : DateTime.now();
+        return;
+      }
+      if (sample != _netKey) {
+        if (_netPending != sample) {
+          _netPending = sample;
+          return;
+        }
+        final was = _netKey!;
+        _netKey = sample;
+        _netPending = null;
+        if (key == null) {
+          online = false;
+          offlineSince = DateTime.now();
+          _monitor?.cancel();
+          Log.add('system', 'no network connection');
+          return;
+        }
+        online = true;
+        offlineSince = null;
+        Log.add('system', was == '-' ? 'the network is back' : 'the network changed');
+        _networkBack();
+        return;
+      }
+      _netPending = null;
+      if (online) _retryFailed();
+    } finally {
+      _netBusy = false;
+    }
+  }
+
+  void _networkBack() {
+    _retryStep = 0;
+    _retryAt = null;
+    _dns?.fixer?.forget();
+    _dns?.clearCache();
+    if (settings.warp.enabled && warpState != 'off' && warpState != 'needs-account' && !scanning) {
+      unawaited(reconnect());
+    }
+  }
+
+  static const _retryPauses = [30, 60, 120, 300];
+
+  void _retryFailed() {
+    if (!settings.warp.enabled || warpState != 'failed' || scanning) {
+      _retryAt = null;
       return;
     }
-    if (_addressWatch != null) return;
-    _localAddresses().then((a) => _addresses = a);
-    _addressWatch = Timer.periodic(const Duration(seconds: 15), (_) async {
-      final now = await _localAddresses();
-      if (now == _addresses) return;
-      _addresses = now;
-      Log.add('system', 'the network changed, setting up again');
-      unawaited(apply());
-    });
+    final now = DateTime.now();
+    final at = _retryAt;
+    if (at == null) {
+      _retryAt = now.add(Duration(seconds: _retryPauses[_retryStep.clamp(0, _retryPauses.length - 1)]));
+      return;
+    }
+    if (now.isBefore(at)) return;
+    _retryAt = null;
+    _retryStep++;
+    Log.add('warp', 'trying again');
+    unawaited(reconnect());
   }
 
   Future<void> _apply() async {
@@ -213,7 +310,6 @@ class Engine {
     final divert = _canDivert && u.enabled && u.proxy.enabled && _systemWide(u.applyTo);
     _direct = null;
     directSource = null;
-    _watchAddresses(false);
 
     // split proxy (skipped in divert mode: openair-divert does the splitting at the packet level)
     final wantProxy = u.enabled && u.proxy.enabled && !divert;
@@ -291,6 +387,8 @@ class Engine {
     await _setSystemDns(_dns != null && _systemWide(u.applyTo));
 
     final key = jsonEncode([
+      w.protocol,
+      w.masqueTransport,
       w.endpoint,
       w.disguise,
       w.customPackets,
@@ -313,7 +411,7 @@ class Engine {
       await _stopWarp();
       warpState = 'off';
       warpNote = '';
-    } else if (account == null) {
+    } else if (account == null && w.protocol != 'masque') {
       await _stopWarp();
       warpState = 'needs-account';
       warpNote = 'Register or import a WARP account first';
@@ -426,7 +524,8 @@ class Engine {
     return ok;
   }
 
-  /// Android: put Xray in front of the split proxy so app traffic gets the DNS fix too.
+  /// Android: put Xray in front of the split proxy so app traffic gets the DNS fix too. It also
+  /// answers the VPN's DNS, so it runs whenever the VPN carries Unblock, DNS fix or not.
   /// Windows, whole device: the same Xray also takes every program's traffic through a TUN, because
   /// games and launchers ignore the system proxy. Not while WARP's own TUN has the device.
   Future<void> _applyFront(bool wantProxy) async {
@@ -442,8 +541,8 @@ class Engine {
     } else {
       unblockTunNote = '';
     }
-    final want = (Platform.isAndroid && _dns != null && (!wantProxy || proxyState == 'on')) || tun;
-    final key = jsonEncode([wantProxy, u.proxy.port, system.dnsPort, tun, u.exclude]);
+    final want = (Platform.isAndroid && (_dns != null || wantProxy) && (!wantProxy || proxyState == 'on')) || tun;
+    final key = jsonEncode([wantProxy, u.proxy.port, _dns != null, system.dnsPort, tun, u.exclude]);
     if (!want || key != _frontKey) {
       await _front?.stop();
       _front = null;
@@ -452,7 +551,7 @@ class Engine {
     if (!want || _front != null) return;
     final cfg = frontConfig(
       port: _frontPort,
-      dnsPort: system.dnsPort,
+      dnsPort: _dns != null ? system.dnsPort : null,
       proxyPort: wantProxy ? u.proxy.port : null,
       tun: tun,
       exclude: u.exclude,
@@ -496,13 +595,20 @@ class Engine {
 
   // ---------------------------------------------------------------- WARP
 
-  Noise _noiseNamed(String name) =>
-      name == 'custom' ? noiseFor(settings.warp) : noisePresets[name] ?? noiseFor(settings.warp);
+  Noise _noiseNamed(String name) => name == 'custom' || settings.warp.protocol == 'wireguard'
+      ? noiseFor(settings.warp)
+      : noisePresets[name] ?? noiseFor(settings.warp);
+
+  bool get _masque => settings.warp.protocol == 'masque';
+  late final bool _masqueAvailable = File(_bin('usque')).existsSync();
+  int get _usquePort => settings.warp.port + 60;
 
   Future<void> _stopWarp() async {
     _monitor?.cancel();
     await _xray?.stop();
     _xray = null;
+    await _usque?.stop();
+    _usque = null;
     _xrayEndpoint = null;
     warpTrace = null;
     warpDouble = false;
@@ -511,13 +617,14 @@ class Engine {
 
   Map<String, dynamic>? _lastGood() {
     try {
-      return jsonDecode(File(_lastPath).readAsStringSync());
+      return jsonDecode(File(_masque ? _lastMasquePath : _lastPath).readAsStringSync());
     } catch (_) {
       return null;
     }
   }
 
   Future<void> _startWarp() async {
+    if (_masque) return _startMasque();
     final w = settings.warp;
     warpState = 'connecting';
     final probe = WgProbe(account!);
@@ -548,8 +655,9 @@ class Engine {
         ? [w.endpoint]
         : {if (last?['endpoint'] != null) last!['endpoint'] as String, ...warpEndpoints}.toList();
     warpNote = 'Checking known WARP addresses';
-    var noise = last?['noise'] is String && w.endpoint == 'auto' && last!['disguise'] == w.disguise
-        ? _noiseNamed(last['noise'])
+    final sameSetup = last?['disguise'] == w.disguise && (last?['protocol'] ?? 'awg') == w.protocol;
+    var noise = last?['noise'] is String && w.endpoint == 'auto' && sameSetup
+        ? _noiseNamed(last!['noise'])
         : noiseFor(w);
     var hits = await probeMany(probe, seeds, noise);
     if (hits.isEmpty && noise.name != noiseFor(w).name) {
@@ -597,6 +705,71 @@ class Engine {
         : 'No WARP address answered. The network may block WARP completely.';
   }
 
+  /// MASQUE has one address per transport and no disguise: register once, start usque, put Xray
+  /// in front of it like in front of WireGuard, and check that pages load.
+  Future<void> _startMasque() async {
+    final w = settings.warp;
+    if (!_masqueAvailable) {
+      warpState = 'failed';
+      warpNote = 'MASQUE is not available on this device';
+      return;
+    }
+    warpState = 'connecting';
+    if (masqueAccount == null) {
+      warpNote = 'Registering a MASQUE device';
+      try {
+        masqueAccount = await _reachApi(
+          (socks) => MasqueAccount.register(_bin('usque'), _masquePath, viaSocks: socks),
+          [],
+        );
+        Log.add('warp', 'registered a MASQUE device');
+      } catch (e) {
+        await _stopWarp();
+        warpState = 'failed';
+        warpNote = '$e';
+        return;
+      }
+    }
+    final last = _lastGood();
+    final order = switch (w.masqueTransport) {
+      'h3' => [false],
+      'h2' => [true],
+      _ => last?['h2'] == true ? [true, false] : [false, true],
+    };
+    for (final h2 in order) {
+      final m = masqueAccount!;
+      final ep = '${h2 ? m.endpointH2V4 : m.endpointV4}:443';
+      warpNote = 'Trying MASQUE over ${h2 ? 'HTTP/2' : 'HTTP/3'}';
+      if (!await _startUsque(h2)) continue;
+      final r = await _tryEndpoint(ep, w.port);
+      if (r != null) {
+        _masqueH2 = h2;
+        await _connected(ep, r);
+        return;
+      }
+    }
+    await _stopWarp();
+    warpState = 'failed';
+    warpNote = 'MASQUE did not connect. This network may block it; AmneziaWG may get through.';
+  }
+
+  Future<bool> _startUsque(bool h2) async {
+    await _usque?.stop();
+    _usque = null;
+    final u = Runner('masque', _bin('usque'), masqueAccount!.socksArgs(_usquePort, h2: h2));
+    final up = u.lines
+        .any((l) => l.contains('Connected to MASQUE server'))
+        .timeout(const Duration(seconds: 12), onTimeout: () => false);
+    await u.start();
+    if (await waitForPort(_usquePort) && await up) {
+      _usque = u;
+      return true;
+    }
+    Log.add('warp', 'MASQUE over ${h2 ? 'HTTP/2' : 'HTTP/3'} did not connect');
+    await u.stop();
+    return false;
+  }
+
   Future<void> _stopXrayOnly() async {
     await _xray?.stop();
     _xray = null;
@@ -606,7 +779,16 @@ class Engine {
     await _stopXrayOnly();
     final cfg = writeConfig(
       dataDir,
-      await xrayConfig(account!, settings.warp, ep, port, _noise ?? noiseFor(settings.warp), exit: exit, tun: tun),
+      await xrayConfig(
+        account,
+        settings.warp,
+        ep,
+        port,
+        _noise ?? noiseFor(settings.warp),
+        exit: exit,
+        tun: tun,
+        masque: _masque && _usque != null ? (masqueAccount!, _usquePort) : null,
+      ),
       'warp',
     );
     final x = Runner('warp', _bin('xray'), ['run', '-c', cfg]);
@@ -634,10 +816,17 @@ class Engine {
     warpState = 'on';
     warpNote = note ?? '';
     _warpFailures = 0;
-    final n = _noise ?? noiseFor(settings.warp);
-    Log.add('warp', 'connected via $ep (${n.name}): ${r.colo} ${r.ms} ms');
-    File(_lastPath)
-        .writeAsStringSync(jsonEncode({'endpoint': ep, 'noise': n.name, 'disguise': settings.warp.disguise}));
+    _retryStep = 0;
+    _retryAt = null;
+    final n = _masque ? 'MASQUE ${_masqueH2 ? 'HTTP/2' : 'HTTP/3'}' : (_noise ?? noiseFor(settings.warp)).name;
+    Log.add('warp', 'connected via $ep ($n): ${r.colo} ${r.ms} ms');
+    if (_masque) {
+      File(_lastMasquePath).writeAsStringSync(jsonEncode({'h2': _masqueH2}));
+    } else {
+      File(_lastPath).writeAsStringSync(
+        jsonEncode({'endpoint': ep, 'noise': n, 'disguise': settings.warp.disguise, 'protocol': settings.warp.protocol}),
+      );
+    }
     if (settings.warp.double) await _goDouble(ep, r);
     if (!Platform.isAndroid && settings.warp.applyTo == 'system') await _goSystemWide(ep);
     _monitor?.cancel();
@@ -695,7 +884,7 @@ class Engine {
   }
 
   Future<void> _check() async {
-    if (warpState != 'on') return;
+    if (warpState != 'on' || !online) return;
     try {
       warpTrace = await trace(settings.warp.port);
       _warpFailures = 0;
@@ -709,7 +898,7 @@ class Engine {
 
   Future<void> reconnect() => _serial(() async {
     await _stopWarp();
-    if (settings.warp.enabled && account != null) await _startWarp();
+    if (settings.warp.enabled && (account != null || _masque)) await _startWarp();
     await _apply();
   });
 
@@ -718,6 +907,7 @@ class Engine {
   /// quick: the known addresses. deep: a random sample of Cloudflare's WARP ranges and ports.
   Future<List<Map<String, dynamic>>> scan({bool deep = false}) => _serial(() async {
     if (account == null) throw StateError('No WARP account');
+    if (_masque) throw StateError('MASQUE has one fixed address, so there is nothing to scan');
     final w = settings.warp;
     scanning = true;
     _scanStop = false;
@@ -786,15 +976,24 @@ class Engine {
         errors.add('through WARP: $e');
       }
     }
+    final a = await _reachApi(
+      (socks) => WarpAccount.register(viaSocks: socks),
+      errors,
+      hint: ' Or import a WireGuard profile from another WARP app.',
+    );
+    await setAccount(a, exit: exit);
+  }
+
+  Future<T> _reachApi<T>(Future<T> Function(int? socks) attempt, List<String> errors, {String hint = ''}) async {
     try {
-      return await setAccount(await WarpAccount.register(), exit: exit);
+      return await attempt(null);
     } catch (e) {
       errors.add('direct: $e');
       Log.add('warp', 'direct registration failed: $e');
     }
     Runner? temp;
     var port = settings.unblock.proxy.port;
-    if (proxyState != 'on') {
+    if (_proxy == null) {
       port = settings.unblock.proxy.port + 7;
       temp = Runner('proxy', _bin('ciadpi'), [
         '-i',
@@ -809,7 +1008,7 @@ class Engine {
     try {
       for (var i = 0; i < 3; i++) {
         try {
-          return await setAccount(await WarpAccount.register(viaSocks: port), exit: exit);
+          return await attempt(port);
         } catch (e) {
           if (i == 2) errors.add('through the split proxy: $e');
           Log.add('warp', 'registration through the split proxy failed: $e');
@@ -820,10 +1019,18 @@ class Engine {
     }
     throw StateError(
       'Registration is blocked on this network (${errors.join('; ')}). '
-      'Connect to another network once (a phone hotspot works), register, then switch back. '
-      'Or import a WireGuard profile from another WARP app.',
+      'Connect to another network once (a phone hotspot works), register, then switch back.$hint',
     );
   }
+
+  /// Forget the MASQUE device; the next connection registers a new one.
+  Future<void> removeMasque() => _serial(() async {
+    await _stopWarp();
+    final f = File(_masquePath);
+    if (f.existsSync()) f.deleteSync();
+    masqueAccount = null;
+    await _apply();
+  });
 
   Future<void> removeAccount({bool exit = false}) => _serial(() async {
     await _stopWarp();
@@ -901,8 +1108,11 @@ class Engine {
     return _state();
   }
 
+  bool get _waiting => !online && settings.warp.enabled && warpState != 'off' && warpState != 'needs-account';
+
   Map<String, dynamic> _state() => {
     'version': engineVersion,
+    'network': {'online': online, 'since': offlineSince?.toIso8601String()},
     'platform': Platform.operatingSystem,
     'update': updater.toJson(),
     'selfUpdate': selfUpdate,
@@ -910,10 +1120,14 @@ class Engine {
     'proxy': {'state': proxyState, 'note': proxyNote, 'everyProgram': unblockTun, 'everyProgramNote': unblockTunNote},
     'dns': {'state': dnsState, 'note': dnsNote, 'answered': _dns?.answered ?? 0},
     'warp': {
-      'state': warpState,
-      'note': warpNote,
+      'state': _waiting ? 'waiting' : warpState,
+      'note': _waiting ? 'Waiting for the network to come back' : warpNote,
       'endpoint': _xrayEndpoint,
-      'disguise': _xray == null ? null : (_noise ?? noiseFor(settings.warp)).name,
+      'disguise': _xray == null || _masque ? null : (_noise ?? noiseFor(settings.warp)).name,
+      'transport': _xray != null && _masque ? (_masqueH2 ? 'h2' : 'h3') : null,
+      'masqueAvailable': _masqueAvailable,
+      'retryAt': warpState == 'failed' && online ? _retryAt?.toIso8601String() : null,
+      'masqueAccount': masqueAccount?.publicJson(),
       'double': warpDouble,
       'systemWide': warpState == 'on' && _systemWide(settings.warp.applyTo) && (Platform.isAndroid || warpTun),
       'systemNote': _systemWide(settings.warp.applyTo) ? warpTunNote : '',
@@ -933,7 +1147,7 @@ class Engine {
   /// Stop everything and put the system back.
   Future<void> shutdown() => _serial(() async {
     _monitor?.cancel();
-    _addressWatch?.cancel();
+    _netWatch?.cancel();
     _trafficTimer?.cancel();
     updater.stop();
     await _setSystemProxy(null, settings.unblock.bypass);
@@ -943,6 +1157,7 @@ class Engine {
     await _divert?.stop();
     await _dns?.stop();
     await _xray?.stop();
+    await _usque?.stop();
     try {
       await system.restore();
     } catch (_) {}

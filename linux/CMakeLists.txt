@@ -127,11 +127,11 @@ if(NOT CMAKE_BUILD_TYPE MATCHES "Debug")
     COMPONENT Runtime)
 endif()
 
-# ciadpi, xray and the engine go to bin/ next to the app. The first build downloads them
+# ciadpi, xray, usque and the engine go to bin/ next to the app. The first build downloads them
 # (tools/fetch_helpers); after that the engine is recompiled whenever its Dart code changes.
 set(ROOT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/..")
 set(HELPERS_DIR "${ROOT_DIR}/build/helpers/linux")
-if(NOT EXISTS "${HELPERS_DIR}/xray" OR NOT EXISTS "${HELPERS_DIR}/ciadpi")
+if(NOT EXISTS "${HELPERS_DIR}/xray" OR NOT EXISTS "${HELPERS_DIR}/ciadpi" OR NOT EXISTS "${HELPERS_DIR}/usque")
   message(STATUS "Fetching ciadpi and xray")
   execute_process(COMMAND sh "${ROOT_DIR}/tools/fetch_helpers.sh" linux RESULT_VARIABLE FETCH_RESULT)
   if(NOT FETCH_RESULT EQUAL 0)

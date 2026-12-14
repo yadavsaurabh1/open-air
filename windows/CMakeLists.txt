@@ -107,12 +107,12 @@ install(FILES "${AOT_LIBRARY}" DESTINATION "${INSTALL_BUNDLE_DATA_DIR}"
   CONFIGURATIONS Profile;Release
   COMPONENT Runtime)
 
-# ciadpi, xray and the engine go to bin/ next to the app. The first build downloads them
+# ciadpi, xray, usque and the engine go to bin/ next to the app. The first build downloads them
 # (tools/fetch_helpers); after that the engine is recompiled whenever its Dart code changes.
 set(ROOT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/..")
 set(HELPERS_DIR "${ROOT_DIR}/build/helpers/windows")
 if(NOT EXISTS "${HELPERS_DIR}/xray.exe" OR NOT EXISTS "${HELPERS_DIR}/ciadpi.exe" OR NOT EXISTS "${HELPERS_DIR}/wintun.dll"
-   OR NOT EXISTS "${HELPERS_DIR}/WinDivert.dll")
+   OR NOT EXISTS "${HELPERS_DIR}/WinDivert.dll" OR NOT EXISTS "${HELPERS_DIR}/usque.exe")
   message(STATUS "Fetching ciadpi and xray")
   execute_process(COMMAND powershell -NoProfile -ExecutionPolicy Bypass -File "${ROOT_DIR}/tools/fetch_helpers.ps1" RESULT_VARIABLE FETCH_RESULT)
   if(NOT FETCH_RESULT EQUAL 0)

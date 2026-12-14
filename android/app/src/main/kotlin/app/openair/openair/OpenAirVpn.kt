@@ -33,7 +33,9 @@ import hev.htproxy.TProxyService
 import java.io.File
 
 // Sends every app's traffic into hev-socks5-tunnel, which hands it to the engine's SOCKS port.
-// DNS goes to hev's mapdns, so names reach the proxy as names and the local resolver is never asked.
+// DNS to the VPN's own address goes through it too, and the engine's Xray answers it with real
+// addresses, so the network's resolver is never asked. Local networks stay out: a camera or a
+// printer on the Wi-Fi has to be reached directly.
 class OpenAirVpn : VpnService() {
     private var tun: ParcelFileDescriptor? = null
     private val main = Handler(Looper.getMainLooper())
@@ -64,7 +66,7 @@ class OpenAirVpn : VpnService() {
             .setSession("OpenAir")
             .setMtu(MTU)
             .addAddress("198.18.0.1", 32)
-            .addRoute("0.0.0.0", 0)
+            .apply { ROUTES.forEach { addRoute(it.substringBefore('/'), it.substringAfter('/').toInt()) } }
             .addAddress("fc00::1", 128)
             .addRoute("::", 0)
             .addDnsServer(DNS)
@@ -93,12 +95,6 @@ class OpenAirVpn : VpnService() {
               port: $port
               address: 127.0.0.1
               udp: 'udp'
-            mapdns:
-              address: $DNS
-              port: 53
-              network: 100.64.0.0
-              netmask: 255.192.0.0
-              cache-size: 10000
             misc:
               task-stack-size: 81920
             """.trimIndent(),
@@ -159,6 +155,17 @@ class OpenAirVpn : VpnService() {
         private const val CHANNEL = "connection"
         private const val DNS = "198.18.0.2"
         private const val MTU = 8500
+
+        // everything but 10/8, 172.16/12, 192.168/16, 169.254/16 and multicast and up
+        private val ROUTES = listOf(
+            "0.0.0.0/5", "8.0.0.0/7", "11.0.0.0/8", "12.0.0.0/6", "16.0.0.0/4", "32.0.0.0/3", "64.0.0.0/2",
+            "128.0.0.0/3", "160.0.0.0/5", "168.0.0.0/8", "169.0.0.0/9", "169.128.0.0/10", "169.192.0.0/11",
+            "169.224.0.0/12", "169.240.0.0/13", "169.248.0.0/14", "169.252.0.0/15", "169.255.0.0/16",
+            "170.0.0.0/7", "172.0.0.0/12", "172.32.0.0/11", "172.64.0.0/10", "172.128.0.0/9", "173.0.0.0/8",
+            "174.0.0.0/7", "176.0.0.0/4", "192.0.0.0/9", "192.128.0.0/11", "192.160.0.0/13", "192.169.0.0/16",
+            "192.170.0.0/15", "192.172.0.0/14", "192.176.0.0/12", "192.192.0.0/10", "193.0.0.0/8",
+            "194.0.0.0/7", "196.0.0.0/6", "200.0.0.0/5", "208.0.0.0/4",
+        )
 
         @Volatile
         private var inForeground = false
