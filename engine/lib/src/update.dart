@@ -81,7 +81,7 @@ class Updater {
   String state = 'idle'; // idle, downloading, ready, failed
   String note = '';
   int received = 0, total = 0;
-  String _readyKind = '';
+  String _readyKind = '', _readyVersion = '';
   File? _ready;
   Timer? _timer;
 
@@ -104,6 +104,7 @@ class Updater {
     'files': {for (final e in ((latest?['files'] as Map?) ?? {}).entries) e.key: e.value['name']},
     'sizes': {for (final e in ((latest?['files'] as Map?) ?? {}).entries) e.key: e.value['size']},
     'state': state,
+    'readyVersion': state == 'ready' ? _readyVersion : null,
     'note': note,
     'received': received,
     'total': total,
@@ -154,6 +155,8 @@ class Updater {
     try {
       latest = await manifest();
       if (state == 'failed') state = 'idle';
+      // a package fetched for a release that has since been replaced is no use any more
+      if (state == 'ready' && _readyVersion != latest!['version']) _drop();
       note = '';
     } catch (e) {
       note = 'Could not check for updates: ${e is StateError ? e.message : e}';
@@ -167,14 +170,33 @@ class Updater {
     state = 'downloading';
     note = '';
     try {
-      _ready = await download(kind, latest ?? await manifest());
+      // ask again first: the list from the last check may be hours old, and installing an older
+      // release only to find the next one straight after downloads both
+      Map<String, dynamic> m;
+      try {
+        m = await manifest();
+        latest = m;
+      } catch (_) {
+        m = latest ?? (throw StateError('could not reach the update list'));
+      }
+      if (_ready != null && _readyVersion != m['version']) _drop();
+      _ready = await download(kind, m);
       _readyKind = kind;
+      _readyVersion = '${m['version']}';
       state = 'ready';
     } catch (e) {
       state = 'failed';
       note = e is StateError ? e.message : '$e';
       Log.add('update', 'download failed: $note');
     }
+  }
+
+  void _drop() {
+    try {
+      _ready?.deleteSync();
+    } catch (_) {}
+    _ready = null;
+    if (state == 'ready') state = 'idle';
   }
 
   File ready(String kind) {

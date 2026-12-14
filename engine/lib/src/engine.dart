@@ -40,7 +40,7 @@ import 'warp/scanner.dart';
 import 'warp/trace.dart';
 import 'warp/xray.dart';
 
-const engineVersion = '0.3.0';
+const engineVersion = '0.4.0';
 
 /// Owns everything that runs: the split proxy, the DNS fix, WARP, and the system settings that
 /// point the device at them. [apply] makes reality match [settings].

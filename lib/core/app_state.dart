@@ -222,6 +222,9 @@ class AppState extends ChangeNotifier {
 
   Map get update => raw['update'] as Map? ?? const {};
 
+  /// The engine has [v] downloaded and checked. (An engine from before 1.2.2 doesn't say which.)
+  bool _downloaded(String v) => update['state'] == 'ready' && (update['readyVersion'] ?? v) == v;
+
   /// The newest release, when it is newer than this copy.
   String? get newVersion {
     final v = update['latest'] as String?;
@@ -257,7 +260,7 @@ class AppState extends ChangeNotifier {
       await _refresh();
     } catch (_) {}
     final v = newVersion;
-    if (v != null && _automatic(v) && update['state'] == 'ready') {
+    if (v != null && _automatic(v) && _downloaded(v)) {
       startLine = 'Updating to OpenAir $v…';
       notifyListeners();
       await installUpdate(hidden: !windowVisible);
@@ -275,7 +278,7 @@ class AppState extends ChangeNotifier {
     if (_fetching != v) {
       _fetching = v;
       _client?.post('/update/download', {'kind': updateKind()}).catchError((_) => null);
-    } else if (update['state'] == 'ready' && !windowVisible) {
+    } else if (_downloaded(v) && !windowVisible) {
       installUpdate(hidden: true);
     }
   }
@@ -333,11 +336,14 @@ class AppState extends ChangeNotifier {
         if (total > 0) installLine = 'Downloading OpenAir $v… ${(100 * (u['received'] as int) / total).floor()}%';
         notifyListeners();
       }
-      installLine = 'Installing OpenAir $v…';
+      // the engine asks GitHub again before downloading, so this can be newer than what was offered
+      final got = update['readyVersion'] as String? ?? v;
+      final name = (update['files'] as Map?)?[kind] ?? files[kind];
+      installLine = 'Installing OpenAir $got…';
       notifyListeners();
-      await savePrefs((p) => p.triedVersion = v);
+      await savePrefs((p) => p.triedVersion = got);
       final dir = await Directory.systemTemp.createTemp('openair-update');
-      final file = File('${dir.path}${Platform.pathSeparator}${files[kind]}');
+      final file = File('${dir.path}${Platform.pathSeparator}$name');
       await c.download('/update/file?kind=$kind', file);
       await installAndRestart(kind, file, hidden: hidden);
       exit(0);

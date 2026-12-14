@@ -20,6 +20,20 @@ jobs:
       name: ${{ steps.v.outputs.name }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      # The app only replaces a background engine whose version differs from its own, so an engine
+      # change released under the old number never reaches anyone who already has OpenAir.
+      - name: Engine version follows engine changes
+        run: |
+          prev=$(git describe --tags --abbrev=0 --match 'v*' HEAD^ 2>/dev/null) || exit 0
+          git diff --quiet "$prev" HEAD -- engine/lib engine/bin && exit 0
+          now=$(sed -n "s/^const engineVersion = '\(.*\)';/\1/p" engine/lib/src/engine.dart)
+          was=$(git show "${prev}:engine/lib/src/engine.dart" | sed -n "s/^const engineVersion = '\(.*\)';/\1/p")
+          if [ "$now" = "$was" ]; then
+            echo "::error::The engine changed since $prev but engineVersion is still $now. Raise it in engine/lib/src/engine.dart."
+            exit 1
+          fi
       - id: v
         run: |
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then
