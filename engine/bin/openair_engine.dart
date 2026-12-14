@@ -22,9 +22,11 @@ import 'package:openair_engine/openair_engine.dart';
 
 /// openair-engine serve   --data DIR --bin DIR [--port N] (--token T | --token-file F) [--user NAME]
 /// openair-engine install --from DIR [--user NAME]   as root: install the background service
-///                                                   (--user, Linux: the account that may use it)
+///                                                   (--user, Linux: the account that may use it;
+///                                                   Windows: its SID, and --old-data DIR to move
+///                                                   settings from an earlier setup)
 /// openair-engine uninstall                          as root: remove it (and restore the network)
-/// openair-engine restore --data DIR      put back system proxy/DNS after a crash
+/// openair-engine restore --data DIR [--only dns]    put back system proxy/DNS after a crash
 /// openair-engine version
 Future<void> main(List<String> argv) async {
   final cmd = argv.isEmpty ? 'help' : argv.first;
@@ -38,29 +40,47 @@ Future<void> main(List<String> argv) async {
       // When the engine runs unseen (Windows scheduled task), the app reads why it died from here.
       final failed = File('${opt('data')}${Platform.pathSeparator}engine-error.txt');
       if (failed.existsSync()) failed.deleteSync();
-      try {
-        await _serve(
-          opt('data')!,
-          opt('bin')!,
-          int.tryParse(opt('port') ?? '') ?? defaultApiPort,
-          opt('token') ?? File(opt('token-file')!).readAsStringSync().trim(),
-          argv.contains('--verbose'),
-          noSystem: argv.contains('--no-system'),
-          user: opt('user'),
-        );
-      } catch (e, st) {
-        failed.writeAsStringSync('$e\n$st');
-        stderr.writeln(e);
-        exit(1);
-      }
+      // a slip in background work gets logged; it must not take the network settings down with it
+      runZonedGuarded(
+        () async {
+          try {
+            await _serve(
+              opt('data')!,
+              opt('bin')!,
+              int.tryParse(opt('port') ?? '') ?? defaultApiPort,
+              opt('token') ?? File(opt('token-file')!).readAsStringSync().trim(),
+              argv.contains('--verbose'),
+              noSystem: argv.contains('--no-system'),
+              user: opt('user'),
+            );
+          } catch (e, st) {
+            failed.writeAsStringSync('$e\n$st');
+            stderr.writeln(e);
+            exit(1);
+          }
+        },
+        (e, st) {
+          Log.add('engine', 'unexpected error: $e');
+          stderr.writeln('$e\n$st');
+        },
+      );
     case 'install':
-      Platform.isLinux ? await _installLinux(opt('from')!, opt('user')!) : await _install(opt('from')!);
+      if (Platform.isWindows) {
+        await _installWindows(opt('from')!, opt('user')!, opt('old-data'));
+      } else {
+        Platform.isLinux ? await _installLinux(opt('from')!, opt('user')!) : await _install(opt('from')!);
+      }
     case 'uninstall':
-      Platform.isLinux ? await _uninstallLinux() : await _uninstall();
+      if (Platform.isWindows) {
+        await _uninstallWindows(opt('old-data'));
+      } else {
+        Platform.isLinux ? await _uninstallLinux() : await _uninstall();
+      }
     case 'version':
       stdout.writeln(engineVersion);
     case 'restore':
-      await SystemNet.forPlatform(opt('data')!).restore();
+      final net = SystemNet.forPlatform(opt('data')!);
+      net is WindowsNet && opt('only') == 'dns' ? await net.restoreDns() : await net.restore();
       stdout.writeln('restored');
     default:
       stdout.writeln('usage: openair-engine serve|install|uninstall|restore|version (see source)');
@@ -77,6 +97,17 @@ Future<void> _serve(
   String? user,
 }) async {
   Log.echo = verbose;
+  if (Platform.isWindows) {
+    sweepOld(bin);
+    // helpers of an engine that died keep running on Windows, on the ports this one needs
+    await Process.run('powershell', [
+      '-NoProfile',
+      '-NonInteractive',
+      '-Command',
+      "Get-Process ${_winHelpers.skip(1).join(',')} -ErrorAction SilentlyContinue | "
+          "? { \$_.Path -like '${bin.replaceAll("'", "''")}\\*' } | Stop-Process -Force",
+    ]);
+  }
   // --no-system: run everything but leave system settings alone (apps-only use, or testing)
   final system = noSystem ? NoSystemNet() : SystemNet.forPlatform(data, user: user);
   try {
@@ -86,7 +117,11 @@ Future<void> _serve(
     dataDir: data,
     binDir: bin,
     system: system,
-    selfUpdate: !noSystem && runningAsRoot() && (bin == '$_root/bin' || bin == _linuxBin),
+    selfUpdate:
+        !noSystem &&
+        (Platform.isWindows
+            ? bin.toLowerCase() == '${windowsServiceDir()}\\bin'.toLowerCase()
+            : runningAsRoot() && (bin == '$_root/bin' || bin == _linuxBin)),
   );
   late Api api;
   var quitting = false;
@@ -103,7 +138,11 @@ Future<void> _serve(
   for (final s in [ProcessSignal.sigint, if (!Platform.isWindows) ProcessSignal.sigterm]) {
     s.watch().listen((_) => quit());
   }
-  await engine.apply();
+  try {
+    await engine.apply();
+  } catch (e) {
+    Log.add('engine', 'could not apply the settings: $e');
+  }
 }
 
 // ---------------------------------------------------------------- macOS background service
@@ -243,6 +282,172 @@ Future<void> _uninstallLinux() async {
   await Process.run('systemctl', ['daemon-reload']);
   for (final d in ['/opt/openair', _linuxData]) {
     if (Directory(d).existsSync()) Directory(d).deleteSync(recursive: true);
+  }
+  stdout.writeln('uninstalled');
+}
+
+// ---------------------------------------------------------------- Windows background service
+// The engine runs with administrator rights from a scheduled task, so it runs from its own folder
+// under Program Files, which only administrators can change. Its settings sit beside it.
+
+const _winTask = 'OpenAir Engine';
+const _winBootTask = 'OpenAir DNS restore';
+const _winHelpers = ['openair-engine', 'openair-divert', 'xray', 'usque', 'ciadpi'];
+
+String _xml(String s) => s.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+
+/// schtasks reads task files as UTF-16 with a byte order mark.
+Future<void> _winCreateTask(String name, String xml, String work) async {
+  final f = File('$work\\task.xml');
+  f.writeAsBytesSync([
+    0xFF,
+    0xFE,
+    for (final c in xml.codeUnits) ...[c & 0xFF, c >> 8],
+  ]);
+  try {
+    await _must('schtasks', ['/Create', '/TN', name, '/XML', f.path, '/F']);
+  } finally {
+    f.deleteSync();
+  }
+}
+
+/// End the service and anything it started, and put the network settings back.
+Future<void> _winStop(String data, String? oldData) async {
+  await Process.run('schtasks', ['/End', '/TN', _winTask]);
+  await Process.run('powershell', [
+    '-NoProfile',
+    '-NonInteractive',
+    '-Command',
+    'Get-Process ${_winHelpers.join(',')} -ErrorAction SilentlyContinue | ? Id -ne $pid | Stop-Process -Force',
+  ]);
+  await Future.delayed(const Duration(seconds: 1));
+  for (final d in [data, ?oldData]) {
+    if (!Directory(d).existsSync()) continue;
+    try {
+      await WindowsNet(d).restore();
+    } catch (_) {}
+  }
+}
+
+Future<void> _installWindows(String from, String user, String? oldData) async {
+  if (!RegExp(r'^S-1-[0-9-]+$').hasMatch(user)) throw ArgumentError('bad user: $user');
+  final root = windowsServiceDir(), bin = '$root\\bin', data = '$root\\data';
+  await _winStop(data, oldData);
+
+  Directory(bin).createSync(recursive: true);
+  sweepOld(bin);
+  for (final f in Directory(from).listSync().whereType<File>()) {
+    swapIn(f.path, '$bin\\${f.uri.pathSegments.last}');
+  }
+
+  Directory(data).createSync(recursive: true);
+  if (oldData != null && !File('$data\\settings.json').existsSync()) {
+    for (final name in [
+      'settings.json',
+      'warp-account.json',
+      'warp-account-2.json',
+      'warp-last.json',
+      'warp-masque.json',
+      'warp-last-masque.json',
+    ]) {
+      final f = File('$oldData\\$name');
+      if (f.existsSync()) f.copySync('$data\\$name');
+    }
+  }
+  final token = _newToken('$data\\token');
+  // administrators and the system only; the user may read the token and nothing else. An account
+  // that isn't an administrator gets an engine without those rights, which has to write here itself.
+  final admin = await Process.run('powershell', [
+    '-NoProfile',
+    '-NonInteractive',
+    '-Command',
+    "if ((Get-LocalGroupMember -SID S-1-5-32-544 -ErrorAction Stop).SID.Value -contains '$user') { 'yes' } else { 'no' }",
+  ]);
+  await _must('icacls', [
+    data,
+    '/inheritance:r',
+    '/grant:r',
+    '*S-1-5-32-544:(OI)(CI)F',
+    '*S-1-5-18:(OI)(CI)F',
+    if ('${admin.stdout}'.trim() == 'no') '*$user:(OI)(CI)M',
+  ]);
+  await _must('icacls', [token.path, '/grant', '*$user:R']);
+
+  // conhost --headless keeps the engine's console window from showing. Tasks run below normal
+  // priority unless told otherwise, which would slow every packet openair-divert handles.
+  final args = _xml(
+    '--headless "$bin\\openair-engine.exe" serve --data "$data" --bin "$bin" '
+    '--port $defaultApiPort --token-file "${token.path}"',
+  );
+  await _winCreateTask(_winTask, '''<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo><Description>Keeps OpenAir's Unblock and WARP running.</Description></RegistrationInfo>
+  <Triggers><LogonTrigger><Enabled>true</Enabled><UserId>$user</UserId></LogonTrigger></Triggers>
+  <Principals>
+    <Principal id="Author">
+      <UserId>$user</UserId>
+      <LogonType>InteractiveToken</LogonType>
+      <RunLevel>HighestAvailable</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <AllowStartOnDemand>true</AllowStartOnDemand>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Priority>4</Priority>
+    <Hidden>true</Hidden>
+    <RestartOnFailure><Interval>PT1M</Interval><Count>30</Count></RestartOnFailure>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>%SystemRoot%\\System32\\conhost.exe</Command>
+      <Arguments>$args</Arguments>
+    </Exec>
+  </Actions>
+</Task>
+''', data);
+  // DNS is set for the whole PC. If it was switched off without warning, put DNS back at boot, so
+  // another account isn't left without it until this one logs in.
+  await _winCreateTask(_winBootTask, '''<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo><Description>Puts DNS back if OpenAir was stopped without warning.</Description></RegistrationInfo>
+  <Triggers><BootTrigger><Enabled>true</Enabled></BootTrigger></Triggers>
+  <Principals>
+    <Principal id="Author"><UserId>S-1-5-18</UserId><RunLevel>HighestAvailable</RunLevel></Principal>
+  </Principals>
+  <Settings>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <ExecutionTimeLimit>PT2M</ExecutionTimeLimit>
+    <Hidden>true</Hidden>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>${_xml('$bin\\openair-engine.exe')}</Command>
+      <Arguments>${_xml('restore --data "$data" --only dns')}</Arguments>
+    </Exec>
+  </Actions>
+</Task>
+''', data);
+  await _must('schtasks', ['/Run', '/TN', _winTask]);
+  stdout.writeln('installed');
+}
+
+Future<void> _uninstallWindows(String? oldData) async {
+  final root = windowsServiceDir();
+  await _winStop('$root\\data', oldData);
+  for (final t in [_winTask, _winBootTask]) {
+    await Process.run('schtasks', ['/Delete', '/TN', t, '/F']);
+  }
+  // a helper that was just ended can hold its file for a moment
+  for (var i = 0; i < 10 && Directory(root).existsSync(); i++) {
+    try {
+      Directory(root).deleteSync(recursive: true);
+    } catch (_) {
+      await Future.delayed(const Duration(milliseconds: 500));
+    }
   }
   stdout.writeln('uninstalled');
 }

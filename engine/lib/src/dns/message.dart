@@ -97,11 +97,18 @@ Uint8List buildQuery(String name, [int type = 1]) {
 }
 
 /// A reply with only the question and an error code (2 = server failure); [truncated] sets TC.
+/// A question that can't be read gets a bare header back.
 Uint8List errorReply(Uint8List q, {int code = 2, bool truncated = false}) {
-  final end = questionEnd(q);
+  int? end;
+  try {
+    end = questionEnd(q);
+  } catch (_) {}
+  if (q.length < 12) q = Uint8List(12)..setRange(0, q.length, q);
+  if (end == null || end > q.length) end = 12;
   final r = Uint8List.fromList(q.sublist(0, end));
   r[2] = 0x80 | (q[2] & 0x01) | (truncated ? 0x02 : 0);
   r[3] = 0x80 | code;
+  if (end == 12) r[4] = r[5] = 0;
   r[6] = r[7] = r[8] = r[9] = r[10] = r[11] = 0;
   return r;
 }

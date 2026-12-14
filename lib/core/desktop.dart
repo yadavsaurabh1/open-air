@@ -79,6 +79,8 @@ class DesktopShell {
         switch (call.method) {
           case 'hidden':
             app.setWindowVisible(false);
+          case 'shown':
+            app.setWindowVisible(true);
           case 'settings':
             Shell.open.value = Spot.settings;
         }

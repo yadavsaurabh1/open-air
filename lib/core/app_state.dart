@@ -85,6 +85,9 @@ class AppState extends ChangeNotifier {
   Prefs prefs = Prefs();
   final log = <Map<String, dynamic>>[];
   int _logSeq = 0;
+  String? _engineStarted;
+  bool _refreshing = false;
+  int _failures = 0;
   int _pending = 0;
   Timer? _timer;
   bool windowVisible = true;
@@ -147,7 +150,13 @@ class AppState extends ChangeNotifier {
 
   Future<void> removeService() async {
     _timer?.cancel();
-    await host.remove();
+    try {
+      await host.remove();
+    } catch (e) {
+      say('$e');
+      _schedule();
+      return;
+    }
     _client?.close();
     _client = null;
     phase = Phase.needsSetup;
@@ -169,10 +178,21 @@ class AppState extends ChangeNotifier {
 
   Future<void> _refresh() async {
     final c = _client;
-    if (c == null) return;
+    if (c == null || _refreshing) return;
+    _refreshing = true;
     try {
       final s = Map<String, dynamic>.from(await c.get('/state'));
       raw = s;
+      _failures = 0;
+      // a restarted engine counts its log from zero again
+      final started = s['started'] as String?;
+      if (started != _engineStarted) {
+        if (_engineStarted != null) {
+          _logSeq = 0;
+          log.clear();
+        }
+        _engineStarted = started;
+      }
       if (_pending == 0) settings = Settings.fromJson(Map<String, dynamic>.from(s['settings']));
       if (windowVisible) {
         final lines = await c.get('/log?since=$_logSeq') as List;
@@ -188,6 +208,11 @@ class AppState extends ChangeNotifier {
       if (phase == Phase.ready) _watchUpdate();
     } catch (e) {
       problem = 'Lost the engine: $e';
+      // what it last said is no longer true
+      if (++_failures >= 3) raw = const {};
+      if (_failures % 5 == 3) host.revive().ignore();
+    } finally {
+      _refreshing = false;
     }
     notifyListeners();
   }
@@ -331,7 +356,8 @@ class AppState extends ChangeNotifier {
   Future<void> change(void Function(Settings s) edit) async {
     final next = settings.copy();
     edit(next);
-    final firstWarp = !settings.warp.enabled && next.warp.enabled && warp['account'] == null;
+    final firstWarp =
+        !settings.warp.enabled && next.warp.enabled && next.warp.protocol != 'masque' && warp['account'] == null;
     settings = next;
     _pending++;
     notifyListeners();
@@ -380,6 +406,14 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  /// Android took the VPN away, so nothing OpenAir does reaches the phone's apps any more.
+  Future<void> vpnRevoked() async {
+    try {
+      await _client?.post('/android/revoked', const {});
+    } catch (_) {}
+    await _refresh();
+  }
+
   Future<void> savePrefs(void Function(Prefs p) edit) async {
     edit(prefs);
     notifyListeners();
@@ -393,7 +427,7 @@ class AppState extends ChangeNotifier {
       await change((s) {
         s.unblock.enabled = false;
         s.warp.enabled = false;
-      });
+      }).timeout(const Duration(seconds: 8), onTimeout: () {});
     }
     await host.stop();
   }

@@ -76,14 +76,22 @@ String unblockLine(AppState a) {
 String overallLine(AppState a) {
   if (!a.online) return 'No network connection';
   final parts = <String>[];
-  if (a.settings.unblock.enabled) parts.add(unblockState(a) == 'on' ? 'Unblocking' : 'Unblock starting');
+  if (a.settings.unblock.enabled) {
+    parts.add(switch (unblockState(a)) {
+      'on' => 'Unblocking',
+      'failed' => 'Unblock failed',
+      _ => 'Unblock starting',
+    });
+  }
   if (a.settings.warp.enabled) {
     final t = a.trace;
-    parts.add(
-      a.warp['state'] == 'on' && t != null
-          ? 'WARP · ${a.warp['city'] ?? t['colo']} ${t['ms']} ms'
-          : 'WARP ${a.warp['state']}',
-    );
+    parts.add(switch (a.warp['state']) {
+      'on' when t != null => 'WARP · ${a.warp['city'] ?? t['colo']} ${t['ms']} ms',
+      'on' => 'WARP connected',
+      'failed' => 'WARP failed',
+      'needs-account' => 'WARP needs an account',
+      _ => 'WARP connecting',
+    });
   }
   return parts.isEmpty ? 'Everything is off' : parts.join(' · ');
 }

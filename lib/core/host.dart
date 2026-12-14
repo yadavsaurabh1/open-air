@@ -34,6 +34,9 @@ abstract class EngineHost {
   Future<void> setUp() async {}
   Future<void> remove() async {}
   Future<void> stop() async {}
+
+  /// Start a background engine that has stopped answering, where nothing else would.
+  Future<void> revive() async {}
   bool get runsInBackground;
   String get setUpLabel => '';
 
@@ -150,8 +153,10 @@ Future<bool> _updateService(EngineClient client, EngineHost host) async {
 }
 
 /// Windows: the engine runs elevated (the system-wide WARP tunnel and DNS need it) from a scheduled
-/// task that starts at logon with highest privileges. Registering the task asks for admin once; after
-/// that the app starts it without a prompt, and it keeps running when the window is closed.
+/// task that starts at logon with highest privileges. Setting it up asks for admin once: that copies
+/// the engine into its own folder under Program Files, which only administrators can change, so
+/// nothing running as the user can swap what the task runs. After that the app starts it without a
+/// prompt, and it keeps running when the window is closed.
 class WindowsHost extends EngineHost {
   static const _task = 'OpenAir Engine';
 
@@ -161,30 +166,59 @@ class WindowsHost extends EngineHost {
   @override
   String get setUpLabel => 'Set up the background service';
 
-  String get _bin => '${File(Platform.resolvedExecutable).parent.path}\\bin';
-  Future<String> _data() async => '${(await getApplicationSupportDirectory()).path}\\engine';
+  String get _bundled => '${File(Platform.resolvedExecutable).parent.path}\\bin';
+  late final String _root = windowsServiceDir();
+  String get _bin => '$_root\\bin';
+  String get _tokenPath => '$_root\\data\\token';
+
+  /// Where the engine kept its settings before it had its own folder.
+  Future<String> _oldData() async => '${(await getApplicationSupportDirectory()).path}\\engine';
+
+  EngineClient? _clientFor(String tokenPath) {
+    try {
+      return EngineClient(_local(defaultApiPort), File(tokenPath).readAsStringSync().trim());
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<bool> _gone(EngineClient client, Duration within) async {
+    final until = DateTime.now().add(within);
+    while (DateTime.now().isBefore(until)) {
+      if (!await client.alive()) return true;
+      await Future.delayed(const Duration(milliseconds: 300));
+    }
+    return false;
+  }
+
+  Future<bool> _startTask() async => (await Process.run('schtasks', ['/Run', '/TN', _task])).exitCode == 0;
 
   @override
   Future<EngineClient?> connect() async {
-    final tokenFile = File('${await _data()}\\token');
-    if (!tokenFile.existsSync()) return null;
-    final client = EngineClient(_local(defaultApiPort), tokenFile.readAsStringSync().trim());
-    if (await client.alive()) {
-      final s = await client.get('/state');
-      if (s['version'] == engineVersion) return client;
-      try {
-        await client.post('/quit');
-      } catch (_) {}
-      await Future.delayed(const Duration(seconds: 2));
-    }
-    // A task left by a copy of OpenAir installed elsewhere would start that copy's engine: set up again instead.
+    final client = _clientFor(_tokenPath);
+    if (client == null) return null;
+    // A task left by an earlier setup runs the engine from the app's own folder: set up again instead.
     final task = await Process.run('schtasks', ['/Query', '/TN', _task, '/XML']);
-    if (task.exitCode != 0 || !'${task.stdout}'.contains('$_bin\\openair-engine.exe')) {
+    if (task.exitCode != 0 || !'${task.stdout}'.toLowerCase().contains('$_bin\\openair-engine.exe'.toLowerCase())) {
       client.close();
       return null;
     }
-    final run = await Process.run('schtasks', ['/Run', '/TN', _task]);
-    if (run.exitCode != 0) {
+    if (await client.alive()) {
+      final s = await client.get('/state');
+      if (s['version'] == engineVersion) return client;
+      // OpenAir was updated: the service takes the engine from this copy, after checking every file
+      // against the release's signed list, and stops. No prompt, unlike setting it up again.
+      onStatus?.call('Updating the background service…');
+      try {
+        if (s['selfUpdate'] != true || appVersion.isEmpty) throw EngineError('needs setting up again');
+        await client.post('/update/engine', {'version': appVersion, 'from': _bundled}, const Duration(minutes: 3));
+      } catch (_) {
+        client.close();
+        return null;
+      }
+      await _gone(client, const Duration(seconds: 30));
+    }
+    if (!await _startTask()) {
       client.close();
       return null;
     }
@@ -192,35 +226,48 @@ class WindowsHost extends EngineHost {
     final until = DateTime.now().add(const Duration(seconds: 20));
     while (DateTime.now().isBefore(until)) {
       await Future.delayed(const Duration(milliseconds: 300));
-      if (await client.alive()) return client;
+      try {
+        if ((await client.get('/state'))['version'] == engineVersion) return client;
+        client.close();
+        return null;
+      } catch (_) {}
     }
     client.close();
     throw EngineError('The background service did not start: ${await _whyNotRunning()}');
   }
 
+  /// The engine stopped answering: start its task again. Does nothing while it is running.
+  @override
+  Future<void> revive() async {
+    await _startTask();
+  }
+
   Future<String> _whyNotRunning() async {
-    final failed = File('${await _data()}\\engine-error.txt');
-    if (failed.existsSync()) return failed.readAsLinesSync().firstWhere((l) => l.trim().isNotEmpty, orElse: () => '');
+    final failed = File('$_root\\data\\engine-error.txt');
+    try {
+      if (failed.existsSync()) return failed.readAsLinesSync().firstWhere((l) => l.trim().isNotEmpty, orElse: () => '');
+    } catch (_) {}
     if (!File('$_bin\\openair-engine.exe').existsSync()) return 'openair-engine.exe is missing from $_bin';
     final q = await Process.run('schtasks', ['/Query', '/TN', _task, '/V', '/FO', 'LIST']);
     final last = RegExp(r'Last Result:\s*(\S+)').firstMatch('${q.stdout}')?.group(1);
     return last == null ? 'no reason given' : 'the task ended with code $last';
   }
 
-  /// Run schtasks as administrator; Windows shows its permission prompt.
+  /// Run this copy's engine as administrator; Windows shows its permission prompt.
   Future<void> _asAdmin(List<String> args) async {
     // Start-Process joins its arguments with bare spaces, so quote each one ourselves.
     final line = args.map((a) => '"$a"').join(' ').replaceAll("'", "''");
+    final exe = '$_bundled\\openair-engine.exe'.replaceAll("'", "''");
     final r = await Process.run('powershell', [
       '-NoProfile',
       '-Command',
-      "\$p = Start-Process schtasks -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ArgumentList '$line'; "
+      "\$p = Start-Process '$exe' -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ArgumentList '$line'; "
           'exit \$p.ExitCode',
     ]);
     if (r.exitCode != 0) {
       final err = '${r.stderr}'.trim();
       if (err.contains('cancel')) throw EngineError('Cancelled');
-      throw EngineError(err.isEmpty ? 'Setup failed (schtasks exit code ${r.exitCode})' : 'Setup failed ($err)');
+      throw EngineError(err.isEmpty ? 'Setup failed (exit code ${r.exitCode})' : 'Setup failed ($err)');
     }
   }
 
@@ -228,74 +275,35 @@ class WindowsHost extends EngineHost {
   Future<String> _userId() async {
     final r = await Process.run('whoami', ['/user', '/fo', 'csv', '/nh']);
     final sid = '${r.stdout}'.split(',').last.replaceAll('"', '').trim();
-    if (r.exitCode == 0 && sid.startsWith('S-1-')) return sid;
-    return '${Platform.environment['USERDOMAIN']}\\${Platform.environment['USERNAME']}';
+    if (r.exitCode != 0 || !sid.startsWith('S-1-')) throw EngineError('Could not read this account\'s ID');
+    return sid;
   }
 
-  String _xml(String s) => s.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+  /// Ask a running engine to put the network back and stop; it does that best as the user it runs as.
+  Future<void> _quit() async {
+    for (final path in [_tokenPath, '${await _oldData()}\\token']) {
+      final client = _clientFor(path);
+      if (client == null) continue;
+      try {
+        await client.post('/restore');
+        await client.post('/quit');
+        await _gone(client, const Duration(seconds: 15));
+      } catch (_) {}
+      client.close();
+    }
+  }
 
   @override
   Future<void> setUp() async {
-    final data = await _data();
-    await Directory(data).create(recursive: true);
-    final tokenFile = File('$data\\token');
-    if (!tokenFile.existsSync()) tokenFile.writeAsStringSync(_token());
-    final user = _xml(await _userId());
-    // conhost --headless keeps the engine's console window from showing.
-    final args = _xml(
-      '--headless "$_bin\\openair-engine.exe" serve --data "$data" --bin "$_bin" '
-      '--port $defaultApiPort --token-file "${tokenFile.path}"',
-    );
-    final task =
-        '''<?xml version="1.0" encoding="UTF-16"?>
-<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
-  <RegistrationInfo><Description>Keeps OpenAir's Unblock and WARP running.</Description></RegistrationInfo>
-  <Triggers><LogonTrigger><Enabled>true</Enabled><UserId>$user</UserId></LogonTrigger></Triggers>
-  <Principals>
-    <Principal id="Author">
-      <UserId>$user</UserId>
-      <LogonType>InteractiveToken</LogonType>
-      <RunLevel>HighestAvailable</RunLevel>
-    </Principal>
-  </Principals>
-  <Settings>
-    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
-    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
-    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
-    <AllowStartOnDemand>true</AllowStartOnDemand>
-    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
-    <Hidden>true</Hidden>
-  </Settings>
-  <Actions Context="Author">
-    <Exec>
-      <Command>%SystemRoot%\\System32\\conhost.exe</Command>
-      <Arguments>$args</Arguments>
-    </Exec>
-  </Actions>
-</Task>
-''';
-    // schtasks reads task files as UTF-16 with a byte order mark.
-    final xml = File('$data\\engine-task.xml');
-    xml.writeAsBytesSync([
-      0xFF,
-      0xFE,
-      for (final c in task.codeUnits) ...[c & 0xFF, c >> 8],
-    ]);
-    await _asAdmin(['/Create', '/TN', _task, '/XML', xml.path, '/F']);
+    final user = await _userId();
+    await _quit();
+    await _asAdmin(['install', '--from', _bundled, '--user', user, '--old-data', await _oldData()]);
   }
 
   @override
   Future<void> remove() async {
-    final tokenFile = File('${await _data()}\\token');
-    if (tokenFile.existsSync()) {
-      final client = EngineClient(_local(defaultApiPort), tokenFile.readAsStringSync().trim());
-      try {
-        await client.post('/restore');
-        await client.post('/quit');
-      } catch (_) {}
-      client.close();
-    }
-    await _asAdmin(['/Delete', '/TN', _task, '/F']);
+    await _quit();
+    await _asAdmin(['uninstall', '--old-data', await _oldData()]);
   }
 }
 
@@ -381,7 +389,7 @@ class AndroidHost extends EngineHost {
       token,
       RootIsolateToken.instance!,
       ready.sendPort,
-    ]);
+    ], errorsAreFatal: false);
     await ready.first;
     return EngineClient(_local(port), token);
   }
@@ -401,5 +409,9 @@ Future<void> androidEngineMain(List<Object> args) async {
   final api = Api(engine, token: token, port: port);
   await api.start();
   ready.send(true);
-  await engine.apply();
+  try {
+    await engine.apply();
+  } catch (e) {
+    Log.add('engine', 'could not apply the settings: $e');
+  }
 }

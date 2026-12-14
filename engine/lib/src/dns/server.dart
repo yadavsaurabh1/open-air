@@ -32,6 +32,7 @@ class DnsServer {
   final Fixer? fixer;
   RawDatagramSocket? _udp;
   ServerSocket? _tcp;
+  bool _stopped = false;
   final _cache = <String, (DateTime, Uint8List)>{};
   int answered = 0;
 
@@ -46,39 +47,88 @@ class DnsServer {
   static const maxUdp = 1232; // bigger answers: tell the client to retry over TCP
 
   Future<void> start() async {
-    _udp = await RawDatagramSocket.bind(host, port);
-    _udp!.listen((ev) {
-      if (ev != RawSocketEvent.read) return;
-      final d = _udp!.receive();
-      if (d == null) return;
-      _answer(d.data).then((a) {
-        if (a.length > maxUdp) a = errorReply(d.data, code: 0, truncated: true);
-        _udp?.send(a, d.address, d.port);
-      });
-    });
-    _tcp = await ServerSocket.bind(host, port);
+    _stopped = false;
+    await _bindUdp();
+    try {
+      _tcp = await ServerSocket.bind(host, port);
+    } catch (_) {
+      await stop();
+      rethrow;
+    }
     _tcp!.listen(_serveTcp);
     Log.add('dns', 'listening on $host:$port');
   }
 
+  // a failed send or receive closes a UDP socket for good, so open a new one in its place
+  Future<void> _bindUdp() async {
+    final s = await RawDatagramSocket.bind(host, port);
+    _udp = s;
+    s.listen(
+      (ev) {
+        if (ev != RawSocketEvent.read) return;
+        final d = s.receive();
+        if (d == null) return;
+        _answer(d.data)
+            .then((a) {
+              if (a.length > maxUdp) a = errorReply(d.data, code: 0, truncated: true);
+              _udp?.send(a, d.address, d.port);
+            })
+            .catchError((_) {});
+      },
+      onError: (e) => Log.add('dns', 'UDP: $e'),
+      onDone: () {
+        if (_udp == s) _reopen();
+      },
+    );
+  }
+
+  void _reopen() {
+    _udp = null;
+    if (_stopped) return;
+    Timer(const Duration(seconds: 1), () async {
+      if (_stopped || _udp != null) return;
+      try {
+        await _bindUdp();
+        Log.add('dns', 'reopened the UDP socket');
+      } catch (e) {
+        Log.add('dns', 'could not reopen the UDP socket: $e');
+        _reopen();
+      }
+    });
+  }
+
   void _serveTcp(Socket c) {
     final buf = BytesBuilder();
+    var queue = Future<void>.value();
+    Timer? idle;
+    void close() {
+      idle?.cancel();
+      c.destroy();
+    }
+
+    // one chunk at a time, so a query split across chunks is put back together in order
+    Future<void> serve(Uint8List chunk) async {
+      buf.add(chunk);
+      var data = buf.takeBytes();
+      while (data.length >= 2) {
+        final n = (data[0] << 8) | data[1];
+        if (data.length < 2 + n) break;
+        final q = Uint8List.fromList(data.sublist(2, 2 + n));
+        data = data.sublist(2 + n);
+        final a = await _answer(q);
+        c.add([a.length >> 8, a.length & 0xFF, ...a]);
+      }
+      buf.add(data);
+    }
+
     c.listen(
-      (chunk) async {
-        buf.add(chunk);
-        var data = buf.takeBytes();
-        while (data.length >= 2) {
-          final n = (data[0] << 8) | data[1];
-          if (data.length < 2 + n) break;
-          final q = Uint8List.fromList(data.sublist(2, 2 + n));
-          data = data.sublist(2 + n);
-          final a = await _answer(q);
-          c.add([a.length >> 8, a.length & 0xFF, ...a]);
-        }
-        buf.add(data);
+      (chunk) {
+        idle?.cancel();
+        idle = Timer(const Duration(seconds: 30), close);
+        queue = queue.then((_) => serve(chunk)).catchError((_) => close());
       },
-      onError: (_) => c.destroy(),
-      onDone: () => c.destroy(),
+      onError: (_) => close(),
+      onDone: () => queue.whenComplete(close),
       cancelOnError: true,
     );
   }
@@ -157,6 +207,7 @@ class DnsServer {
   void clearCache() => _cache.clear();
 
   Future<void> stop() async {
+    _stopped = true;
     _udp?.close();
     await _tcp?.close();
     _udp = null;

@@ -118,14 +118,19 @@ class WgProbe {
       final packet = await initiation(sender);
       final done = Completer<int?>();
       late Stopwatch sw;
-      s.listen((ev) {
-        if (ev != RawSocketEvent.read) return;
-        final d = s!.receive();
-        if (d == null || d.data.length != 92 || d.data[0] != 2) return;
-        final r = d.data;
-        final to = r[8] | r[9] << 8 | r[10] << 16 | r[11] << 24;
-        if (to == sender && !done.isCompleted) done.complete(sw.elapsedMilliseconds);
-      });
+      s.listen(
+        (ev) {
+          if (ev != RawSocketEvent.read) return;
+          final d = s!.receive();
+          if (d == null || d.data.length != 92 || d.data[0] != 2) return;
+          final r = d.data;
+          final to = r[8] | r[9] << 8 | r[10] << 16 | r[11] << 24;
+          if (to == sender && !done.isCompleted) done.complete(sw.elapsedMilliseconds);
+        },
+        onError: (_) {
+          if (!done.isCompleted) done.complete(null);
+        },
+      );
       for (final (data, delay) in await noise.build()) {
         s.send(data, addr, port);
         if (delay > 0) await Future.delayed(Duration(milliseconds: delay));

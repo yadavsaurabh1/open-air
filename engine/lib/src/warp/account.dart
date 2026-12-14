@@ -20,6 +20,7 @@ import 'dart:io';
 import 'package:cryptography/cryptography.dart';
 
 import '../log.dart';
+import '../settings.dart';
 import '../socks.dart';
 
 /// A WARP device registration: our WireGuard key, Cloudflare's peer key, our tunnel addresses.
@@ -72,10 +73,16 @@ class WarpAccount {
   }
 
   void save(String path) {
-    final f = File(path);
-    f.parent.createSync(recursive: true);
-    f.writeAsStringSync(jsonEncode(toJson()));
+    writeWhole(path, jsonEncode(toJson()));
     if (!Platform.isWindows) Process.runSync('chmod', ['600', path]);
+  }
+
+  static bool _isKey(String k) {
+    try {
+      return base64.decode(k).length == 32;
+    } catch (_) {
+      return false;
+    }
   }
 
   /// From a WireGuard .conf (wgcf-profile.conf, or one exported from another WARP client).
@@ -88,6 +95,9 @@ class WarpAccount {
     final key = get('PrivateKey');
     final addr = get('Address');
     if (key == null || addr == null) throw const FormatException('No PrivateKey or Address in that config');
+    for (final (name, k) in [('PrivateKey', key), ('PublicKey', get('PublicKey'))]) {
+      if (k != null && !_isKey(k)) throw FormatException('The $name in that config is not a WireGuard key');
+    }
     final addrs = addr.split(',').map((a) => a.trim().split('/').first).toList();
     return WarpAccount(
       privateKey: key,

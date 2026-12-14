@@ -79,9 +79,24 @@ begin
   if ExpandConstant('{param:relaunch|0}') = '2' then Result := '--background' else Result := '';
 end;
 
-// The engine runs with administrator rights, so this installer can't replace its files while it
-// runs. Ask it to quit (which also puts the proxy and DNS back), and only if it won't, ask for
-// administrator rights to end it.
+// The engine runs with administrator rights from its own folder under Program Files (the app sets
+// that up), so an update here doesn't touch it: the new app hands it the new engine afterwards.
+// An earlier OpenAir ran the engine from this folder; that one has to stop before its files change.
+function ServiceEngine(): String;
+begin
+  Result := ExpandConstant('{commonpf64}\OpenAir Engine');
+end;
+
+function HasService(): Boolean;
+begin
+  Result := FileExists(ServiceEngine() + '\bin\openair-engine.exe');
+end;
+
+function OldData(): String;
+begin
+  Result := ExpandConstant('{userappdata}\OpenAir\OpenAir\engine');
+end;
+
 function EngineRunning(): Boolean;
 var
   Locator, Wmi, Found: Variant;
@@ -112,15 +127,13 @@ begin
   Result := not EngineRunning();
 end;
 
-procedure StopOpenAir();
+// Ask the engine to put the proxy and DNS back and stop. It does that best itself, as the user.
+procedure AskEngineToQuit(TokenFile: String);
 var
-  Code: Integer;
   Token: AnsiString;
   Http: Variant;
 begin
-  Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /im OpenAir.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
-  if not EngineRunning() then exit;
-  if LoadStringFromFile(ExpandConstant('{userappdata}\OpenAir\OpenAir\engine\token'), Token) then
+  if not LoadStringFromFile(TokenFile, Token) then exit;
   try
     Http := CreateOleObject('WinHttp.WinHttpRequest.5.1');
     Http.Open('POST', 'http://127.0.0.1:47853/quit', False);
@@ -128,22 +141,43 @@ begin
     Http.Send('');
   except
   end;
-  if WaitForEngine(15) then exit;
-  ShellExec('runas', ExpandConstant('{sys}\taskkill.exe'), '/f /im openair-engine.exe /im openair-divert.exe /im xray.exe /im usque.exe /im ciadpi.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
-  WaitForEngine(5);
+end;
+
+procedure StopApp();
+var
+  Code: Integer;
+begin
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /im OpenAir.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Code: Integer;
 begin
-  StopOpenAir();
-  if EngineRunning() then
-    Result := 'OpenAir is still running. Quit it from its tray icon, then run Setup again.'
-  else
-    Result := '';
+  Result := '';
+  StopApp();
+  if HasService() or not EngineRunning() then exit;
+  AskEngineToQuit(OldData() + '\token');
+  if WaitForEngine(15) then exit;
+  ShellExec('runas', ExpandConstant('{sys}\taskkill.exe'), '/f /im openair-engine.exe /im openair-divert.exe /im xray.exe /im usque.exe /im ciadpi.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  if not WaitForEngine(5) then
+    Result := 'OpenAir is still running. Quit it from its tray icon, then run Setup again.';
 end;
 
+// Removing the background service needs administrator rights: it deletes the startup task and the
+// engine's folder, and puts the proxy and DNS back if the engine couldn't.
 function InitializeUninstall(): Boolean;
+var
+  Code: Integer;
 begin
-  StopOpenAir();
   Result := True;
+  StopApp();
+  if EngineRunning() then
+  begin
+    AskEngineToQuit(ServiceEngine() + '\data\token');
+    AskEngineToQuit(OldData() + '\token');
+    WaitForEngine(15);
+  end;
+  if HasService() or EngineRunning() or DirExists(OldData()) then
+    ShellExec('runas', ExpandConstant('{app}\bin\openair-engine.exe'), 'uninstall --old-data "' + OldData() + '"', '', SW_HIDE, ewWaitUntilTerminated, Code);
 end;

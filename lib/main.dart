@@ -60,8 +60,14 @@ class _OpenAirState extends State<OpenAir> {
     _build();
     if (phone) {
       _loadAccent();
-      // the wallpaper may have changed while we were away
-      _life = AppLifecycleListener(onResume: _loadAccent);
+      // poll slowly while nobody is looking; the wallpaper may have changed while we were away
+      _life = AppLifecycleListener(
+        onPause: () => widget.app.setWindowVisible(false),
+        onResume: () {
+          widget.app.setWindowVisible(true);
+          _loadAccent();
+        },
+      );
     }
   }
 

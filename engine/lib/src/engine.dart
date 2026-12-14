@@ -92,14 +92,17 @@ class Engine {
 
   Future<void> _queue = Future.value();
   Timer? _monitor;
-  int _warpFailures = 0;
+  bool _checking = false;
 
   // the network itself: no usable address means there is nothing to connect to
   bool online = true;
+  final String _started = DateTime.now().toIso8601String();
   DateTime? offlineSince;
   Timer? _netWatch;
   String? _netKey, _netPending;
   bool _netBusy = false;
+  DateTime? _lastTick;
+  bool _woke = false;
   DateTime? _retryAt;
   int _retryStep = 0;
 
@@ -160,10 +163,7 @@ class Engine {
   String _bin(String name) =>
       exeFor?.call(name) ?? '$binDir${Platform.pathSeparator}$name${Platform.isWindows ? '.exe' : ''}';
 
-  void _save() {
-    Directory(dataDir).createSync(recursive: true);
-    File(_settingsPath).writeAsStringSync(const JsonEncoder.withIndent('  ').convert(settings.toJson()));
-  }
+  void _save() => writeWhole(_settingsPath, const JsonEncoder.withIndent('  ').convert(settings.toJson()));
 
   /// Run [job] after anything already queued, one at a time.
   Future<T> _serial<T>(Future<T> Function() job) {
@@ -178,7 +178,31 @@ class Engine {
     return c.future;
   }
 
-  Future<void> update(Settings next) => _serial(() async {
+  // Jobs waiting in the queue that change what WARP should be doing. A connect attempt can take
+  // minutes of scanning; it gives up as soon as one of these is waiting behind it.
+  int _replacements = 0;
+  bool get _replaced => _replacements > 0;
+
+  Future<T> _replacing<T>(Future<T> Function() job) {
+    _replacements++;
+    return _serial(() {
+      _replacements--;
+      return job();
+    });
+  }
+
+  void _giveWay() {
+    if (_replaced) throw const _Replaced();
+  }
+
+  Future<void> update(Settings next) => _replacing(() async {
+    if (next.warp.disguise == 'custom' && next.warp.protocol == 'awg') {
+      try {
+        noiseFor(next.warp);
+      } on FormatException catch (e) {
+        throw StateError('Custom disguise: ${e.message}');
+      }
+    }
     settings = next;
     _divertDeclined = false;
     _retryStep = 0;
@@ -230,6 +254,14 @@ class Engine {
   /// Every few seconds: notice the network going away, coming back or changing, and retry a failed
   /// WARP with growing pauses. A change has to show twice in a row, so a flapping Wi-Fi settles first.
   Future<void> _watchNetwork() async {
+    // timers don't fire while the computer sleeps, so a long gap means it just woke up
+    final now = DateTime.now();
+    final last = _lastTick;
+    _lastTick = now;
+    if (last != null && now.difference(last) > const Duration(seconds: 20)) {
+      _woke = true;
+      return;
+    }
     if (_netBusy) return;
     _netBusy = true;
     try {
@@ -263,6 +295,16 @@ class Engine {
         return;
       }
       _netPending = null;
+      if (_woke && online) {
+        Log.add('system', 'woke from sleep');
+        if (Platform.isAndroid) {
+          _woke = false;
+          _background(_check());
+        } else {
+          _networkBack();
+        }
+        return;
+      }
       if (online) _retryFailed();
     } finally {
       _netBusy = false;
@@ -270,14 +312,20 @@ class Engine {
   }
 
   void _networkBack() {
+    _woke = false;
     _retryStep = 0;
     _retryAt = null;
     _dns?.fixer?.forget();
     _dns?.clearCache();
+    _againSystem = true;
     if (settings.warp.enabled && warpState != 'off' && warpState != 'needs-account' && !scanning) {
-      unawaited(reconnect());
+      _background(reconnect());
+    } else {
+      _background(apply());
     }
   }
+
+  void _background(Future<void> job) => unawaited(job.catchError((Object e) => Log.add('engine', 'error: $e')));
 
   static const _retryPauses = [30, 60, 120, 300];
 
@@ -296,7 +344,7 @@ class Engine {
     _retryAt = null;
     _retryStep++;
     Log.add('warp', 'trying again');
-    unawaited(reconnect());
+    _background(reconnect());
   }
 
   Future<void> _apply() async {
@@ -337,6 +385,10 @@ class Engine {
       await _proxy?.stop();
       _proxy = null;
       proxyState = 'off';
+    }
+    if (wantProxy && _proxy != null && proxyState == 'failed' && await waitForPort(u.proxy.port, within: Duration.zero)) {
+      proxyState = 'on';
+      proxyNote = 'Listening on 127.0.0.1:${u.proxy.port}';
     }
     if (wantProxy && _proxy == null) {
       proxyState = 'starting';
@@ -384,7 +436,10 @@ class Engine {
       }
     }
     _dns?.ipv4Only = divert;
-    await _setSystemDns(_dns != null && _systemWide(u.applyTo));
+    final again = _againSystem && !Platform.isAndroid;
+    _againSystem = false;
+    await _setSystemDns(_dns != null && _systemWide(u.applyTo), again: again);
+    if (again && _systemProxyPort != null) _systemProxyKey = '';
 
     final key = jsonEncode([
       w.protocol,
@@ -416,7 +471,7 @@ class Engine {
       warpState = 'needs-account';
       warpNote = 'Register or import a WARP account first';
     } else if (_xray == null && (warpState != 'failed' || changed)) {
-      await _startWarp();
+      await _startWarpSafely();
     }
 
     final tunnelled = warpState == 'on' && warpTun;
@@ -501,7 +556,7 @@ class Engine {
     if (Platform.isLinux) {
       _divertDeclined = true;
       Log.add('proxy', 'openair-divert did not start, so Unblock uses the system proxy instead');
-      unawaited(apply());
+      _background(apply());
       return;
     }
     proxyState = 'failed';
@@ -569,8 +624,11 @@ class Engine {
     }
   }
 
-  Future<void> _setSystemDns(bool on) async {
-    if (on == _systemDns) return;
+  // set the system DNS and proxy again on the next apply: the network under them changed
+  bool _againSystem = false;
+
+  Future<void> _setSystemDns(bool on, {bool again = false}) async {
+    if (on == _systemDns && !(on && again)) return;
     try {
       await system.setDns(on);
       _systemDns = on;
@@ -603,6 +661,21 @@ class Engine {
   late final bool _masqueAvailable = File(_bin('usque')).existsSync();
   int get _usquePort => settings.warp.port + 60;
 
+  Future<void> _startWarpSafely() async {
+    try {
+      await _startWarp();
+    } on _Replaced {
+      await _stopWarp();
+      warpState = 'connecting';
+      warpNote = '';
+    } catch (e) {
+      await _stopWarp();
+      warpState = 'failed';
+      warpNote = e is StateError ? e.message : '$e';
+      Log.add('warp', 'could not start: $warpNote');
+    }
+  }
+
   Future<void> _stopWarp() async {
     _monitor?.cancel();
     await _xray?.stop();
@@ -624,6 +697,7 @@ class Engine {
   }
 
   Future<void> _startWarp() async {
+    _giveWay();
     if (_masque) return _startMasque();
     final w = settings.warp;
     warpState = 'connecting';
@@ -634,6 +708,7 @@ class Engine {
 
     Future<bool> tryHits(List<Hit> hits) async {
       for (final h in hits.take(6)) {
+        _giveWay();
         if (!tried.add(h.endpoint)) continue;
         _noise = _noiseNamed(h.noise);
         warpNote = 'Trying ${h.endpoint}';
@@ -659,13 +734,21 @@ class Engine {
     var noise = last?['noise'] is String && w.endpoint == 'auto' && sameSetup
         ? _noiseNamed(last!['noise'])
         : noiseFor(w);
-    var hits = await probeMany(probe, seeds, noise);
+    bool stop() => _replaced;
+    var hits = await probeMany(probe, seeds, noise, stop: stop);
     if (hits.isEmpty && noise.name != noiseFor(w).name) {
       noise = noiseFor(w);
-      hits = await probeMany(probe, seeds, noise);
+      hits = await probeMany(probe, seeds, noise, stop: stop);
     }
+    _giveWay();
     if (hits.isEmpty && w.searchDisguise) {
-      final found = await searchNoise(probe, seeds, noiseOrder(w).skip(1).toList(), status: (s) => warpNote = s);
+      final found = await searchNoise(
+        probe,
+        seeds,
+        noiseOrder(w).skip(1).toList(),
+        status: (s) => warpNote = s,
+        stop: stop,
+      );
       if (found != null) (noise, hits) = found;
     }
     if (hits.isEmpty && w.endpoint != 'auto') hits = [Hit(w.endpoint, noise.name, 0)];
@@ -675,20 +758,23 @@ class Engine {
       warpNote = 'Scanning Cloudflare\'s WARP ranges';
       Log.add('warp', 'scanning ${w.scanBudget} addresses with ${noise.name}');
       final sample = sampleEndpoints(w.scanBudget, ports: w.ports);
-      hits = await probeMany(probe, sample, noise);
+      hits = await probeMany(probe, sample, noise, stop: stop);
+      _giveWay();
       if (hits.isEmpty && w.searchDisguise) {
         final found = await searchNoise(
           probe,
           sample.take(48).toList(),
           noiseOrder(w).where((n) => n.name != noise.name).toList(),
           status: (s) => warpNote = s,
+          stop: stop,
         );
-        if (found != null) hits = await probeMany(probe, sample, found.$1);
+        if (found != null) hits = await probeMany(probe, sample, found.$1, stop: stop);
       }
       Log.add('warp', '${hits.length} addresses answered');
       if (await tryHits(hits)) return;
     }
 
+    _giveWay();
     final fb = fallback;
     if (fb != null && !w.strictLocation) {
       _noise = _noiseNamed(fb.$1.noise);
@@ -737,6 +823,7 @@ class Engine {
       _ => last?['h2'] == true ? [true, false] : [false, true],
     };
     for (final h2 in order) {
+      _giveWay();
       final m = masqueAccount!;
       final ep = '${h2 ? m.endpointH2V4 : m.endpointV4}:443';
       warpNote = 'Trying MASQUE over ${h2 ? 'HTTP/2' : 'HTTP/3'}';
@@ -815,7 +902,6 @@ class Engine {
     warpTrace = r;
     warpState = 'on';
     warpNote = note ?? '';
-    _warpFailures = 0;
     _retryStep = 0;
     _retryAt = null;
     final n = _masque ? 'MASQUE ${_masqueH2 ? 'HTTP/2' : 'HTTP/3'}' : (_noise ?? noiseFor(settings.warp)).name;
@@ -830,7 +916,7 @@ class Engine {
     if (settings.warp.double) await _goDouble(ep, r);
     if (!Platform.isAndroid && settings.warp.applyTo == 'system') await _goSystemWide(ep);
     _monitor?.cancel();
-    _monitor = Timer.periodic(const Duration(seconds: 45), (_) => _check());
+    _monitor = Timer.periodic(const Duration(seconds: 30), (_) => _check());
   }
 
   Future<void> _goDouble(String ep, TraceResult single) async {
@@ -884,21 +970,31 @@ class Engine {
   }
 
   Future<void> _check() async {
-    if (warpState != 'on' || !online) return;
+    if (_checking) return;
+    _checking = true;
     try {
-      warpTrace = await trace(settings.warp.port);
-      _warpFailures = 0;
-    } catch (_) {
-      if (++_warpFailures >= 3) {
-        Log.add('warp', 'lost the connection; reconnecting');
-        unawaited(reconnect());
+      for (var i = 0; i < 3; i++) {
+        if (i > 0) await Future.delayed(const Duration(seconds: 4));
+        if (warpState != 'on' || !online || _woke) return;
+        try {
+          warpTrace = await trace(settings.warp.port);
+          return;
+        } catch (_) {}
       }
+      Log.add('warp', 'lost the connection; reconnecting');
+      _background(reconnect());
+    } finally {
+      _checking = false;
     }
   }
 
-  Future<void> reconnect() => _serial(() async {
+  Future<void>? _reconnect;
+
+  /// One waiting reconnect is enough, however many things ask for it.
+  Future<void> reconnect() => _reconnect ??= _replacing(() async {
+    _reconnect = null;
     await _stopWarp();
-    if (settings.warp.enabled && (account != null || _masque)) await _startWarp();
+    if (settings.warp.enabled && (account != null || _masque)) await _startWarpSafely();
     await _apply();
   });
 
@@ -1112,6 +1208,7 @@ class Engine {
 
   Map<String, dynamic> _state() => {
     'version': engineVersion,
+    'started': _started,
     'network': {'online': online, 'since': offlineSince?.toIso8601String()},
     'platform': Platform.operatingSystem,
     'update': updater.toJson(),
@@ -1145,7 +1242,12 @@ class Engine {
   void clearDnsCache() => _dns?.clearCache();
 
   /// Stop everything and put the system back.
-  Future<void> shutdown() => _serial(() async {
+  Future<void> shutdown() {
+    _scanStop = true;
+    return _replacing(_shutdown);
+  }
+
+  Future<void> _shutdown() async {
     _monitor?.cancel();
     _netWatch?.cancel();
     _trafficTimer?.cancel();
@@ -1161,12 +1263,29 @@ class Engine {
     try {
       await system.restore();
     } catch (_) {}
+  }
+
+  /// Android ended the VPN itself: switch off what needed it, so the app and tiles say so.
+  Future<void> vpnRevoked() => _serial(() async {
+    _systemProxyPort = null;
+    _systemProxyKey = 'null ';
+    settings.unblock.enabled = false;
+    settings.warp.enabled = false;
+    _save();
+    Log.add('system', 'Android ended the VPN (another VPN app, or it was disconnected in Settings); turned everything off');
+    await _apply();
   });
 
   /// Put back whatever an earlier run changed (after a crash or power loss).
   Future<void> restoreSystem() => _serial(() async {
     await system.restore();
     _systemProxyPort = null;
+    _systemProxyKey = '';
     _systemDns = false;
+    await _apply();
   });
+}
+
+class _Replaced implements Exception {
+  const _Replaced();
 }

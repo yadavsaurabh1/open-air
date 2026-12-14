@@ -35,7 +35,11 @@ class PageBody extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = Palette.of(context);
     final wide = MediaQuery.sizeOf(context).width >= 720;
-    final offline = !AppScope.of(context).online;
+    final app = AppScope.of(context);
+    final offline = !app.online;
+    final lost = app.phase == Phase.ready && (app.problem?.startsWith('Lost the engine') ?? false)
+        ? 'OpenAir lost touch with its engine, so what this page shows may be out of date. It keeps trying.'
+        : null;
     return ListView(
       padding: EdgeInsets.fromLTRB(wide ? 32 : 16, wide ? 28 : 4, wide ? 32 : 16, 40),
       children: [
@@ -62,7 +66,9 @@ class PageBody extends StatelessWidget {
             ),
           ),
         const SizedBox(height: 14),
-        if (offline)
+        if (lost != null)
+          Note(lost, warn: true)
+        else if (offline)
           const Note(
             'No network connection. Buttons that need the internet are off until it is back, '
             'and OpenAir reconnects by itself then.',

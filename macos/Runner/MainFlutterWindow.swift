@@ -50,5 +50,6 @@ class MainFlutterWindow: NSWindow {
     NSApp.setActivationPolicy(.regular)
     makeKeyAndOrderFront(nil)
     NSApp.activate(ignoringOtherApps: true)
+    channel?.invokeMethod("shown", arguments: nil)
   }
 }

@@ -54,8 +54,11 @@ static BOOL WINAPI onBreak(DWORD type) {
 
 static char *buildFilter(void) {
     static char filter[2048];
-    int n = snprintf(filter, sizeof(filter), "outbound and tcp and tcp.PayloadLength > 0 and (");
-    for (int i = 0; i < opt.nports; i++) {
+    // only a TLS ClientHello leaves the kernel; every other packet goes straight out
+    int n = snprintf(filter, sizeof(filter),
+                     "outbound and tcp and tcp.PayloadLength > 5 and tcp.Payload[0] == 0x16 and "
+                     "tcp.Payload[1] == 0x03 and tcp.Payload[5] == 0x01 and (");
+    for (int i = 0; i < opt.nports && n < (int)sizeof(filter) - 32; i++) {
         n += snprintf(filter + n, sizeof(filter) - n, "%stcp.DstPort == %u", i ? " or " : "", opt.ports[i]);
     }
     snprintf(filter + n, sizeof(filter) - n, ")");
@@ -84,6 +87,8 @@ int main(int argc, char **argv) {
         return 1;
     }
     g_handle = h;
+    // the packets it holds are the start of someone's connection: don't let a busy PC delay them
+    SetPriorityClass(GetCurrentProcess(), HIGH_PRIORITY_CLASS);
     SetConsoleCtrlHandler(onBreak, TRUE);
     printf("openair-divert running\n");
     fflush(stdout);

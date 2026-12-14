@@ -18,6 +18,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import '../log.dart';
+import '../settings.dart';
 
 /// Points the device at the local proxy and DNS server, and puts everything back afterwards.
 abstract class SystemNet {
@@ -74,10 +75,7 @@ class Backup {
     }
   }
 
-  void write(Map<String, dynamic> m) {
-    file.parent.createSync(recursive: true);
-    file.writeAsStringSync(jsonEncode(m));
-  }
+  void write(Map<String, dynamic> m) => writeWhole(file.path, jsonEncode(m));
 
   /// Save [value] under [key] unless something is already saved there (the original wins).
   void keep(String key, Object value) {
@@ -94,6 +92,23 @@ class Backup {
     write(m);
     return v;
   }
+}
+
+/// Windows: the background service's own folder. Only administrators can change what is in it, so
+/// nothing running as the user can swap the engine, which runs with administrator rights.
+String windowsServiceDir() {
+  try {
+    final r = Process.runSync('reg', [
+      'query',
+      r'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion',
+      '/v',
+      'ProgramFilesDir',
+      '/reg:64',
+    ]);
+    final dir = RegExp(r'ProgramFilesDir\s+REG_\w+\s+(.+)').firstMatch('${r.stdout}')?.group(1)?.trim();
+    if (dir != null && dir.isNotEmpty) return '$dir\\OpenAir Engine';
+  } catch (_) {}
+  return r'C:\Program Files\OpenAir Engine';
 }
 
 bool _isRoot() => Process.runSync('id', ['-u']).stdout.toString().trim() == '0';
@@ -139,12 +154,15 @@ class MacNet implements SystemNet {
         backup.keep('dns:$s', ips);
         await run('networksetup', ['-setdnsservers', s, '127.0.0.1']);
       } else {
-        final saved = (backup.take('dns:$s') as List?)?.cast<String>() ?? [];
+        // a service added while the fix was on was never changed, so it keeps what the user set
+        final saved = (backup.read()['dns:$s'] as List?)?.cast<String>();
+        if (saved == null) continue;
         await run('networksetup', [
           '-setdnsservers',
           s,
           ...(saved.isEmpty ? ['Empty'] : saved),
         ]);
+        backup.take('dns:$s');
       }
     }
     await Process.run('dscacheutil', ['-flushcache']);
@@ -159,21 +177,32 @@ class MacNet implements SystemNet {
         final cur = await run('networksetup', ['-getsocksfirewallproxy', s]);
         String field(String k) => RegExp('^$k: (.*)\$', multiLine: true).firstMatch(cur)?.group(1)?.trim() ?? '';
         if (!(field('Server') == '127.0.0.1' && field('Enabled') == 'Yes')) {
+          final bypassed = await run('networksetup', ['-getproxybypassdomains', s]);
           backup.keep('socks:$s', {
             'enabled': field('Enabled') == 'Yes',
             'server': field('Server'),
             'port': field('Port'),
+            'bypass': bypassed.contains("aren't any") ? <String>[] : bypassed.split('\n').map((l) => l.trim()).toList(),
           });
         }
         await run('networksetup', ['-setsocksfirewallproxy', s, '127.0.0.1', '$port']);
         await run('networksetup', ['-setproxybypassdomains', s, ...bypass]);
       } else {
-        final saved = backup.take('socks:$s') as Map?;
+        final saved = backup.read()['socks:$s'] as Map?;
         if (saved != null && saved['enabled'] == true && (saved['server'] as String).isNotEmpty) {
           await run('networksetup', ['-setsocksfirewallproxy', s, saved['server'], saved['port']]);
         } else {
           await run('networksetup', ['-setsocksfirewallproxystate', s, 'off']);
         }
+        final bypass = (saved?['bypass'] as List?)?.cast<String>().where((d) => d.isNotEmpty).toList();
+        if (bypass != null) {
+          await run('networksetup', [
+            '-setproxybypassdomains',
+            s,
+            ...(bypass.isEmpty ? ['Empty'] : bypass),
+          ]);
+        }
+        backup.take('socks:$s');
       }
     }
     Log.add('system', port != null ? 'system proxy -> 127.0.0.1:$port' : 'system proxy restored');
@@ -237,12 +266,13 @@ $t=Add-Type -MemberDefinition $s -Name W -Namespace I -PassThru; $t::InternetSet
       await _set('ProxyServer', 'REG_SZ', 'socks=127.0.0.1:$port');
       await _set('ProxyOverride', 'REG_SZ', ['<local>', ...bypass].join(';'));
     } else {
-      final saved = backup.take('proxy') as Map?;
+      final saved = backup.read()['proxy'] as Map?;
       await _set('ProxyEnable', 'REG_DWORD', saved?['enable'] == '0x1' ? '1' : '0');
       if (saved != null) {
         await _set('ProxyServer', 'REG_SZ', saved['server']);
         await _set('ProxyOverride', 'REG_SZ', saved['override']);
       }
+      backup.take('proxy');
     }
     await _refresh();
     Log.add('system', port != null ? 'system proxy -> 127.0.0.1:$port' : 'system proxy restored');
@@ -256,35 +286,61 @@ $t=Add-Type -MemberDefinition $s -Name W -Namespace I -PassThru; $t::InternetSet
   @override
   Future<void> setDns(bool on) async {
     if (on) {
+      // the adapter's own setting from the registry: empty means DNS comes from DHCP, which is what
+      // restoring must give back, not the servers DHCP happened to hand out on this network
       final cur = await run('powershell', [
         '-NoProfile',
         '-Command',
-        r"Get-NetAdapter | ? Status -eq Up | % { $_.ifIndex.ToString() + '=' + ((Get-DnsClientServerAddress -InterfaceIndex $_.ifIndex -AddressFamily IPv4).ServerAddresses -join ',') }",
+        r"Get-NetAdapter | ? Status -eq Up | % { $_.ifIndex.ToString() + '=' + (Get-ItemProperty -Path ('HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\' + $_.InterfaceGuid) -Name NameServer -ErrorAction SilentlyContinue).NameServer }",
       ]);
-      backup.keep('dns', cur);
+      final saved = _parseDns(backup.read()['dns'] as String? ?? '');
+      for (final MapEntry(:key, :value) in _parseDns(cur).entries) {
+        if (!value.contains('127.0.0.1')) saved.putIfAbsent(key, () => value);
+      }
+      if (saved.isNotEmpty) {
+        final m = backup.read();
+        m['dns'] = saved.entries.map((e) => '${e.key}=${e.value.join(',')}').join('\n');
+        backup.write(m);
+      }
       await _elevated(
         r"Get-NetAdapter | ? Status -eq Up | % { Set-DnsClientServerAddress -InterfaceIndex $_.ifIndex -ServerAddresses 127.0.0.1 }",
       );
     } else {
-      final saved = (backup.take('dns') as String?) ?? '';
       final cmds = <String>[];
-      for (final line in saved.split('\n').where((l) => l.contains('='))) {
-        final idx = line.split('=')[0].trim();
-        final ips = line.split('=')[1].trim();
+      for (final MapEntry(key: idx, value: ips) in _parseDns(backup.read()['dns'] as String? ?? '').entries) {
         final set = ips.isEmpty
             ? 'Set-DnsClientServerAddress -InterfaceIndex $idx -ResetServerAddresses'
-            : "Set-DnsClientServerAddress -InterfaceIndex $idx -ServerAddresses ${ips.split(',').map((i) => "'$i'").join(',')}";
+            : "Set-DnsClientServerAddress -InterfaceIndex $idx -ServerAddresses ${ips.map((i) => "'$i'").join(',')}";
         // an adapter saved before a restart (WARP's, a hotspot) may be gone now
         cmds.add('if (Get-NetAdapter -InterfaceIndex $idx -ErrorAction SilentlyContinue) { $set }');
       }
-      if (cmds.isEmpty) {
-        cmds.add(r'Get-NetAdapter | % { Set-DnsClientServerAddress -InterfaceIndex $_.ifIndex -ResetServerAddresses }');
-      }
+      // anything still pointing at OpenAir (an adapter that wasn't saved) goes back to DHCP
+      cmds.add(
+        r"Get-NetAdapter | % { if ((Get-DnsClientServerAddress -InterfaceIndex $_.ifIndex -AddressFamily IPv4).ServerAddresses -contains '127.0.0.1') { Set-DnsClientServerAddress -InterfaceIndex $_.ifIndex -ResetServerAddresses } }",
+      );
       await _elevated(cmds.join('; '));
+      backup.take('dns');
     }
     await Process.run('ipconfig', ['/flushdns']);
     Log.add('system', on ? 'system DNS -> 127.0.0.1' : 'system DNS restored');
   }
+
+  /// At boot, before anyone has logged in: DNS is the one setting that belongs to the whole PC.
+  Future<void> restoreDns() async {
+    if (backup.read().containsKey('dns')) await setDns(false);
+  }
+
+  /// "12=1.1.1.1,8.8.8.8" lines to index -> servers; an empty list means DHCP.
+  static Map<String, List<String>> _parseDns(String text) => {
+    for (final line in text.split('\n').where((l) => l.contains('=')))
+      if (int.tryParse(line.split('=')[0].trim()) != null)
+        line.split('=')[0].trim(): line
+            .split('=')[1]
+            .split(RegExp(r'[\s,]+'))
+            .map((i) => i.trim())
+            .where((i) => InternetAddress.tryParse(i) != null)
+            .toList(),
+  };
 
   @override
   Future<void> restore() async {
@@ -372,7 +428,7 @@ class LinuxNet implements SystemNet {
 
   @override
   Future<void> setDns(bool on) async {
-    final link = on ? await _defaultLink() : (backup.take('dnslink') as String? ?? await _defaultLink());
+    final link = on ? await _defaultLink() : (backup.read()['dnslink'] as String? ?? await _defaultLink());
     if (link.isEmpty) throw StateError('no default network interface');
     if (on) {
       backup.keep('dnslink', link);
@@ -380,6 +436,7 @@ class LinuxNet implements SystemNet {
       await run('resolvectl', ['--no-ask-password', 'domain', link, '~.']);
     } else {
       await run('resolvectl', ['--no-ask-password', 'revert', link]);
+      backup.take('dnslink');
     }
     Log.add('system', on ? 'system DNS -> 127.0.0.1:$dnsPort on $link' : 'system DNS restored on $link');
   }

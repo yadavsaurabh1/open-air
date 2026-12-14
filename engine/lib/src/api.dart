@@ -38,7 +38,7 @@ class Api {
 
   Future<void> start() async {
     _server = await HttpServer.bind(InternetAddress.loopbackIPv4, port);
-    _server!.listen(_handle);
+    _server!.listen((req) => _handle(req).catchError((_) {}));
     Log.add('api', 'listening on 127.0.0.1:$port');
   }
 
@@ -75,6 +75,9 @@ class Api {
         return engine.state();
       case ('GET', '/log'):
         return Log.since(int.tryParse(uri.queryParameters['since'] ?? '0') ?? 0);
+      case ('POST', '/android/revoked'):
+        await engine.vpnRevoked();
+        return engine.state();
       case ('POST', '/settings'):
         await engine.update(Settings.fromJson(j));
         return engine.state();
@@ -120,7 +123,16 @@ class Api {
       case ('POST', '/update/engine'):
         // the app was updated and wants the engine from its own release
         if (!engine.selfUpdate) throw StateError('this engine can\'t replace itself');
-        await engine.updater.installEngine(j['version'] as String, engine.binDir);
+        if (Platform.isWindows) {
+          await engine.updater.installEngineFrom(
+            j['version'] as String,
+            j['from'] as String,
+            engine.binDir,
+            engineVersion,
+          );
+        } else {
+          await engine.updater.installEngine(j['version'] as String, engine.binDir);
+        }
         Timer(const Duration(milliseconds: 300), () => onQuit?.call());
         return {'ok': true};
       case ('POST', '/quit'):

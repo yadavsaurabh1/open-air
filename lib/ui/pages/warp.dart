@@ -207,7 +207,7 @@ class WarpPage extends StatelessWidget {
                 value: '${w.port}',
                 width: 80,
                 numeric: true,
-                onDone: (v) => a.change((s) => s.warp.port = int.tryParse(v) ?? 1090),
+                onDone: (v) => a.change((s) => s.warp.port = (int.tryParse(v) ?? 1090).clamp(1024, 65000)),
               ),
             ),
             Row2(

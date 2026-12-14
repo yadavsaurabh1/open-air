@@ -80,6 +80,10 @@ object Bridge {
         if (ready) send(what, on) else waiting += what to on
     }
 
+    fun revoked() {
+        if (ready) tiles?.invokeMethod("revoked", null)
+    }
+
     private fun send(what: String, on: Boolean) {
         tiles?.invokeMethod("set", mapOf("what" to what, "on" to on))
     }

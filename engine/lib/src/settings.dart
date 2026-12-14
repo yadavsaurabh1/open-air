@@ -21,6 +21,14 @@ import 'dart:io';
 /// Ports the campus filter inspects by server name, not only 443. Games talk to their servers on
 /// these too: Riot chat and match 2099/5222/5223/8393-8400, HoYoverse 8088, Nightreign 10901,
 /// Steam 27015-27040. Taken from NetUnblock's port list.
+/// Write [text] to a file beside [path] and move it into place, so a power cut can't leave half a file.
+void writeWhole(String path, String text) {
+  final f = File(path);
+  f.parent.createSync(recursive: true);
+  final temp = File('$path.tmp')..writeAsStringSync(text, flush: true);
+  temp.renameSync(path);
+}
+
 const divertPorts = <int>[
   443,
   2099,

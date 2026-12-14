@@ -25,12 +25,16 @@ class Span {
   final int from, to;
   const Span(this.from, this.to);
 
+  /// "40", "40-120" or "40 – 120 ms".
   factory Span.parse(String s) {
-    final p = s.trim().split('-');
+    final t = s.replaceAll(RegExp('[\u2010-\u2015~]'), '-').replaceAll(RegExp(r'[^0-9-]'), '');
     if (s.trim().isEmpty) return const Span(0, 0);
-    final a = int.parse(p[0].trim());
-    final b = p.length > 1 ? int.parse(p[1].trim()) : a;
-    if (a < 0 || b < a) throw FormatException('bad range "$s"');
+    final p = t.split('-');
+    final a = int.tryParse(p[0]);
+    final b = p.length > 1 ? int.tryParse(p[1]) : a;
+    if (a == null || b == null || p.length > 2 || b < a) {
+      throw FormatException('"$s" is not a number or a range like 40-120');
+    }
     return Span(a, b);
   }
 

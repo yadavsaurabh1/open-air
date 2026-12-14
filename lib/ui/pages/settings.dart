@@ -50,7 +50,8 @@ class SettingsPage extends StatelessWidget {
             footer: mac
                 ? 'Closing the window keeps OpenAir in the menu bar. The engine is a system service, so Unblock '
                       'and WARP keep working even after you quit the app.'
-                : 'Closing the window keeps OpenAir in the system tray. Quitting stops Unblock and WARP.',
+                : 'Closing the window keeps OpenAir in the system tray. The engine is a background service, so '
+                      'Unblock and WARP keep working even after you quit the app.',
             children: [
               SwitchRow(
                 title: 'Open at login',

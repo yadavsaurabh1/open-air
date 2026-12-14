@@ -56,11 +56,11 @@ class Runner {
       lastError = null;
       Log.add(name, 'started: ${args.join(' ')}');
       for (final s in [p.stdout, p.stderr]) {
-        s.transform(utf8.decoder).transform(const LineSplitter()).listen((l) {
+        s.transform(const Utf8Decoder(allowMalformed: true)).transform(const LineSplitter()).listen((l) {
           if (l.trim().isEmpty) return;
           Log.add(name, l);
           _lines.add(l);
-        });
+        }, onError: (_) {});
       }
       p.exitCode.then((code) async {
         if (_p != p) return;

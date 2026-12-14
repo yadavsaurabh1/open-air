@@ -48,16 +48,18 @@ class OpenAirVpn : VpnService() {
         }
         // A tile was tapped: stay in the foreground so Android doesn't freeze the app while the
         // engine starts. The engine's real start replaces this; if it never comes, give up.
-        if (intent?.action == HOLD) {
+        val port = intent?.getIntExtra("port", 0) ?: 0
+        // No port: Android started the service itself (always-on VPN after a reboot, or a restart
+        // after it killed the app). Start the engine, which brings up whatever was left on.
+        if (intent?.action == HOLD || port == 0) {
             if (tun == null) {
                 foreground(starting = true)
                 main.removeCallbacks(giveUp)
-                main.postDelayed(giveUp, 30_000)
+                main.postDelayed(giveUp, if (port == 0 && intent?.action != HOLD) 90_000 else 30_000)
+                if (intent?.action != HOLD) Bridge.engine(this)
             }
             return START_NOT_STICKY
         }
-        val port = intent?.getIntExtra("port", 0) ?: 0
-        if (port == 0) return START_NOT_STICKY
         main.removeCallbacks(giveUp)
         foreground()
         shutdown(keepService = true)
@@ -106,7 +108,11 @@ class OpenAirVpn : VpnService() {
         return START_STICKY
     }
 
-    override fun onRevoke() = shutdown()
+    // another VPN app took over, or the user disconnected OpenAir in Settings
+    override fun onRevoke() {
+        shutdown()
+        Bridge.revoked()
+    }
 
     override fun onDestroy() {
         shutdown(keepService = true)

@@ -54,5 +54,12 @@ for name in sorted(os.listdir(dist)):
 
 if not files:
     sys.exit(f"no packages for {version} in {dist}")
-json.dump({"version": version, "engine": engine, "files": files}, sys.stdout, indent=1, sort_keys=True)
+out = {"version": version, "engine": engine, "files": files}
+# The Windows service takes its engine from the installed app's folder, which the user can write to,
+# so it checks every file against these hashes (written by the Windows build) first.
+windows_engine = os.path.join(dist, "windows-engine.json")
+if os.path.exists(windows_engine):
+    with open(windows_engine) as f:
+        out["engineFiles"] = {"windows": json.load(f)}
+json.dump(out, sys.stdout, indent=1, sort_keys=True)
 sys.stdout.write("\n")

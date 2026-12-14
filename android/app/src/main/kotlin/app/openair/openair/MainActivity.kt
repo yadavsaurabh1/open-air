@@ -33,7 +33,8 @@ class MainActivity : FlutterActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Bridge.activity = this
-        fromTile(intent)
+        // reopened from Recents or recreated: that tap was already handled
+        if (savedInstanceState == null && (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0) fromTile(intent)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -42,6 +43,9 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        // the answer can't reach this activity any more; waiting on it would hold up the engine
+        pending?.invoke(false)
+        pending = null
         if (Bridge.activity === this) Bridge.activity = null
         super.onDestroy()
     }

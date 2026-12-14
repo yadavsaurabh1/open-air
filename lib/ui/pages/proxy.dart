@@ -135,7 +135,7 @@ class ProxyPage extends StatelessWidget {
                 value: '${x.port}',
                 width: 80,
                 numeric: true,
-                onDone: (v) => a.change((s) => s.unblock.proxy.port = int.tryParse(v) ?? 1080),
+                onDone: (v) => a.change((s) => s.unblock.proxy.port = (int.tryParse(v) ?? 1080).clamp(1024, 65000)),
               ),
             ),
             if (!ownCore)

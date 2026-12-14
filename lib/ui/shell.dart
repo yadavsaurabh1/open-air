@@ -446,6 +446,7 @@ class _Hero extends StatelessWidget {
       'on' => (s.primaryContainer, s.onPrimaryContainer, Icons.verified_user_rounded, 'Connected'),
       'starting' => (s.tertiaryContainer, s.onTertiaryContainer, Icons.sync_rounded, 'Connecting'),
       'failed' => (s.errorContainer, s.onErrorContainer, Icons.error_rounded, 'Something needs a look'),
+      'waiting' => (s.surfaceContainerHighest, s.onSurfaceVariant, Icons.wifi_off_rounded, 'No network'),
       _ => (s.surfaceContainerHighest, s.onSurfaceVariant, Icons.shield_outlined, 'Everything is off'),
     };
     return Material(

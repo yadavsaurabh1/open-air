@@ -78,10 +78,21 @@ jobs:
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
           & $iscc /DVersion=${{ needs.version.outputs.name }} tools\openair.iss
+      # for the signed update list: the Windows service checks its engine files against these
+      - name: Engine file hashes
+        shell: pwsh
+        run: |
+          $h = [ordered]@{}
+          Get-ChildItem "build\windows\x64\runner\Release\bin" -File | Sort-Object Name | ForEach-Object {
+            $h[$_.Name] = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
+          }
+          $h | ConvertTo-Json | Set-Content -Encoding utf8NoBOM build\dist\windows-engine.json
       - uses: actions/upload-artifact@v4
         with:
           name: windows
-          path: build/dist/OpenAir-Setup.exe
+          path: |
+            build/dist/OpenAir-Setup.exe
+            build/dist/windows-engine.json
 
   linux:
     needs: version
@@ -203,6 +214,8 @@ jobs:
           openssl pkey -in "$RUNNER_TEMP/key.pem" -pubout -outform DER | tail -c 32 | base64 > "$RUNNER_TEMP/pub"
           rm "$RUNNER_TEMP/key.pem"
           grep -qF "$(cat "$RUNNER_TEMP/pub")" engine/lib/src/update.dart || { echo "::error::OPENAIR_UPDATE_KEY doesn't match the key in update.dart"; exit 1; }
+      - name: Leave the hash list out of the release
+        run: rm -f dist/windows-engine.json
       - uses: softprops/action-gh-release@v2
         with:
           name: OpenAir ${{ needs.version.outputs.name }}

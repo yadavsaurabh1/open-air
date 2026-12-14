@@ -54,14 +54,26 @@ class MasqueAccount {
     final temp = '$path.new';
     final old = File(temp);
     if (old.existsSync()) old.deleteSync();
-    final r = await Process.run(
+    final p = await Process.start(
       usque,
       ['register', '-a', '-c', temp],
       environment: {if (viaSocks != null) 'HTTPS_PROXY': 'socks5://127.0.0.1:$viaSocks'},
-    ).timeout(const Duration(seconds: 40));
-    if (r.exitCode != 0 || !File(temp).existsSync()) {
-      final out = '${r.stderr}\n${r.stdout}'.trim().split('\n').where((l) => l.trim().isNotEmpty);
-      throw StateError(out.isEmpty ? 'usque exited with code ${r.exitCode}' : _clean(out.last));
+    );
+    final out = StringBuffer();
+    final reading = [
+      for (final s in [p.stdout, p.stderr]) s.transform(const Utf8Decoder(allowMalformed: true)).forEach(out.write),
+    ];
+    final code = await p.exitCode.timeout(
+      const Duration(seconds: 40),
+      onTimeout: () {
+        p.kill();
+        throw StateError('usque did not finish registering within 40 seconds');
+      },
+    );
+    await Future.wait(reading).catchError((_) => const <void>[]);
+    if (code != 0 || !File(temp).existsSync()) {
+      final lines = out.toString().trim().split('\n').where((l) => l.trim().isNotEmpty);
+      throw StateError(lines.isEmpty ? 'usque exited with code $code' : _clean(lines.last));
     }
     File(temp).renameSync(path);
     if (!Platform.isWindows) Process.runSync('chmod', ['600', path]);

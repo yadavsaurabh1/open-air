@@ -33,6 +33,36 @@ bool isNewer(String a, String b) {
   return false;
 }
 
+/// Put [from] at [to]. Windows won't overwrite a program that is running, but it lets one be
+/// renamed out of the way; [sweepOld] clears those once they have stopped.
+void swapIn(String from, String to) {
+  final target = File(to), source = File(from);
+  if (target.existsSync()) {
+    if (target.lengthSync() == source.lengthSync() && _sameBytes(target, source)) return;
+    target.renameSync('$to.old-${DateTime.now().microsecondsSinceEpoch}');
+  }
+  source.copySync(to);
+}
+
+bool _sameBytes(File a, File b) {
+  final x = a.readAsBytesSync(), y = b.readAsBytesSync();
+  for (var i = 0; i < x.length; i++) {
+    if (x[i] != y[i]) return false;
+  }
+  return true;
+}
+
+void sweepOld(String dir) {
+  try {
+    for (final f in Directory(dir).listSync().whereType<File>()) {
+      if (!f.path.contains('.old-') && !f.path.endsWith('.new')) continue;
+      try {
+        f.deleteSync();
+      } catch (_) {}
+    }
+  } catch (_) {}
+}
+
 /// Updates come from the GitHub release. Each release carries latest.json, which lists every
 /// package with its size and SHA-256, and latest.json.sig, its Ed25519 signature made in CI. Nothing
 /// is used unless that signature matches the key below, so a swapped download can't get root.
@@ -226,6 +256,36 @@ class Updater {
     } finally {
       work.deleteSync(recursive: true);
       if (pack.existsSync()) pack.deleteSync();
+    }
+    Log.add('update', 'engine replaced with ${m['engine']} from OpenAir $version; restarting');
+  }
+
+  /// The Windows service: take the engine and its helpers from the updated app's folder [from].
+  /// That folder is the user's, so every file has to match the hash in the release's signed list
+  /// before it goes into [binDir]. An older engine than [current] is refused.
+  Future<void> installEngineFrom(String version, String from, String binDir, String current) async {
+    final m = await manifest(version);
+    if (isNewer(current, '${m['engine']}')) throw StateError('OpenAir $version has an older engine');
+    final files = (m['engineFiles'] as Map?)?['windows'] as Map?;
+    if (files == null || files.isEmpty) throw StateError('OpenAir $version lists no Windows engine files');
+    final staged = <String, String>{};
+    try {
+      for (final MapEntry(key: name as String, value: sha) in files.entries) {
+        if (!RegExp(r'^[A-Za-z0-9][A-Za-z0-9._-]*$').hasMatch(name)) throw StateError('bad file name $name');
+        // hash our own copy: the original could be swapped between the check and the copy
+        final temp = File('$from\\$name').copySync('$binDir\\.$name.new');
+        staged[name] = temp.path;
+        if (await _sha256(temp) != sha) throw StateError('$name is not the one OpenAir $version shipped');
+      }
+      for (final e in staged.entries) {
+        swapIn(e.value, '$binDir\\${e.key}');
+      }
+    } finally {
+      for (final temp in staged.values) {
+        try {
+          File(temp).deleteSync();
+        } catch (_) {}
+      }
     }
     Log.add('update', 'engine replaced with ${m['engine']} from OpenAir $version; restarting');
   }

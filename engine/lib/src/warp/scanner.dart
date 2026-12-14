@@ -117,10 +117,12 @@ Future<(Noise, List<Hit>)?> searchNoise(
   List<String> sample,
   List<Noise> order, {
   void Function(String)? status,
+  bool Function()? stop,
 }) async {
   for (final n in order) {
+    if (stop?.call() ?? false) break;
     status?.call('Trying disguise: ${noiseLabels[n.name] ?? n.name}');
-    final hits = await probeMany(probe, sample, n);
+    final hits = await probeMany(probe, sample, n, stop: stop);
     if (hits.isNotEmpty) return (n, hits);
   }
   return null;

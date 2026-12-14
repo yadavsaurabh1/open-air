@@ -34,10 +34,13 @@ class Doh {
   List<String> urls;
   Doh(this.urls);
 
-  static List<String> urlsFor(List<String> names, String custom) => [
-    for (final n in names)
-      if (n == 'custom' && custom.trim().isNotEmpty) custom.trim() else ...?known[n],
-  ];
+  static List<String> urlsFor(List<String> names, String custom) {
+    final urls = [
+      for (final n in names)
+        if (n == 'custom' && custom.trim().isNotEmpty) custom.trim() else ...?known[n],
+    ];
+    return urls.isEmpty ? known['cloudflare']! : urls;
+  }
 
   /// A resolver that has to look a name up from scratch can take a second; another provider often
   /// has it cached. So when the first is slow, ask the next provider too and take whichever answers.
