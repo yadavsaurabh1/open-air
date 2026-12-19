@@ -24,7 +24,7 @@
 // (not in the public headers, but the kernel answers it for any socket). Raw sockets need root,
 // which the engine has on macOS; without it the proxy still splits, just with no decoy.
 //
-// Usage: openair-divert [--listen ADDR] [--listen-port N] [--ttl N] [--split N] [--fake copy|clean]
+// Usage: openair-divert [--listen ADDR] [--listen-port N] [--ttl N] [--split N] [--fake copy|clean|sni]
 //                       [--port P ...] [--debug 0|1|2]
 
 #include <arpa/inet.h>

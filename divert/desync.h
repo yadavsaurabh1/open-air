@@ -20,9 +20,13 @@
 // the first thing a browser or game sends on a secure connection. For each outgoing ClientHello on
 // a watched port this does two things the filter can't follow:
 //
-//   1. Sends a decoy copy of that packet with a short TTL. The decoy reaches the filter a couple of
-//      hops away, so the filter treats the connection as already seen and stops inspecting it, but
-//      the decoy dies before it reaches the server, so the server never sees a duplicate.
+//   1. Sends a decoy copy of that packet with a short TTL and an allowed server name (--fake sni).
+//      The decoy reaches the filter a couple of hops away, so the filter judges the connection by
+//      the decoy and stops inspecting it, but the decoy dies before it reaches the server, so the
+//      server never sees a duplicate. A decoy with the name blanked out (--fake clean) used to be
+//      enough; the campus filter started dropping such connections in December 2026. The decoy can
+//      also carry a flaw (--decoy-flaw), but filters that check checksums or sequence numbers then
+//      ignore it, so it's off by default.
 //   2. Sends the real packet as two TCP segments, the second before the first. The server puts them
 //      back in order from their sequence numbers; a filter that reads only the first bytes of the
 //      stream sees the tail first and misses the name.
@@ -50,14 +54,16 @@
 static struct {
     int ttl;       // decoy TTL: past the filter, short of the server
     int split;     // split the real ClientHello after this many bytes
-    int fakeClean; // clean: blank the decoy's name region; copy: send it as-is
+    int fakeClean; // 0 copy: send it as-is; 1 clean: blank its name region; 2 sni: swap in an allowed name
     int decoy;
     int reverse;   // send the second segment before the first
     int passthru;  // let everything through untouched (for testing)
     int debug;
     unsigned short ports[128];
     int nports;
-} opt = {4, 3, 0, 1, 1, 0, 0, {0}, 0};
+    int badSum;    // decoy flaws, so a decoy that reaches the server is dropped there
+    int oldSeq;
+} opt = {4, 3, 0, 1, 1, 0, 0, {0}, 0, 0, 0};
 
 static void trace(int level, const char *fmt, ...) {
     if (opt.debug < level) return;
@@ -80,7 +86,10 @@ static int commonOption(int i, int argc, char **argv) {
     } else if (!strcmp(a, "--debug") && more) {
         opt.debug = atoi(argv[i + 1]);
     } else if (!strcmp(a, "--fake") && more) {
-        opt.fakeClean = !strcmp(argv[i + 1], "clean");
+        opt.fakeClean = !strcmp(argv[i + 1], "clean") ? 1 : !strcmp(argv[i + 1], "sni") ? 2 : 0;
+    } else if (!strcmp(a, "--decoy-flaw") && more) {
+        opt.badSum = strstr(argv[i + 1], "sum") != NULL;
+        opt.oldSeq = strstr(argv[i + 1], "seq") != NULL;
     } else if (!strcmp(a, "--port") && more) {
         if (opt.nports < (int)(sizeof(opt.ports) / sizeof(opt.ports[0]))) opt.ports[opt.nports++] = (unsigned short)atoi(argv[i + 1]);
     } else if (!strcmp(a, "--passthru")) {
@@ -206,6 +215,39 @@ static void blankName(unsigned char *d, unsigned len) {
     for (unsigned i = 11; i < len; i++) d[i] = 0x20;
 }
 
+// Swap the server name for an allowed one of the same length (www...google.com), so the decoy is a
+// whole, ordinary ClientHello the filter lets through. Some filters drop a connection whose first
+// ClientHello is blanked. Used with --fake sni. Returns 0 when there is no name to swap (a
+// connection to a bare address, or a name too short): then no decoy is sent, since a filter has
+// no name to block it by, and a blanked decoy would get it dropped.
+static int swapName(unsigned char *d, unsigned len) {
+    static const char tail[] = ".google.com";
+    const unsigned tl = sizeof(tail) - 1;
+    unsigned p = 5 + 4 + 2 + 32; // record header, handshake header, version, random
+    if (p + 1 > len) return 0;
+    p += 1 + d[p]; // session id
+    if (p + 2 > len) return 0;
+    p += 2 + getBE16(d + p); // cipher suites
+    if (p + 1 > len) return 0;
+    p += 1 + d[p]; // compression methods
+    if (p + 2 > len) return 0;
+    unsigned end = p + 2 + getBE16(d + p);
+    if (end > len) end = len;
+    for (p += 2; p + 4 <= end;) {
+        unsigned type = getBE16(d + p), elen = getBE16(d + p + 2);
+        if (type == 0 && p + 9 <= end) { // server_name: list length, name type, name length, name
+            unsigned nlen = getBE16(d + p + 7);
+            unsigned char *name = d + p + 9;
+            if (name + nlen > d + end || nlen < tl + 1) return 0;
+            for (unsigned i = 0; i < nlen - tl; i++) name[i] = 'w';
+            memcpy(name + nlen - tl, tail, tl);
+            return 1;
+        }
+        p += 4 + elen;
+    }
+    return 0;
+}
+
 // A packet in buf carrying payload [from, to) of the original, its sequence number moved on by `from`.
 static unsigned segment(unsigned char *buf, const unsigned char *packet, const Packet *k, unsigned from, unsigned to) {
     unsigned len = k->headerLen + (to - from);
@@ -232,9 +274,15 @@ MAYBE_UNUSED static int desync(unsigned char *packet, unsigned len, Emit emit, v
     if (opt.decoy) {
         memcpy(fake, packet, k.len);
         fake[k.v6 ? 7 : 8] = (unsigned char)opt.ttl; // IPv6 hop limit at offset 7, IPv4 TTL at offset 8
-        if (opt.fakeClean) blankName(fake + k.headerLen, k.dataLen);
-        finish(fake, &k, k.len);
-        emit(ctx, "decoy", fake, k.len, &k);
+        int send = 1;
+        if (opt.fakeClean == 2) send = swapName(fake + k.headerLen, k.dataLen);
+        else if (opt.fakeClean) blankName(fake + k.headerLen, k.dataLen);
+        if (send) {
+            if (opt.oldSeq) putBE32(fake + k.tcpOff + 4, getBE32(packet + k.tcpOff + 4) - 10000);
+            finish(fake, &k, k.len);
+            if (opt.badSum) fake[k.tcpOff + 17] ^= 0x01;
+            emit(ctx, "decoy", fake, k.len, &k);
+        }
     }
 
     if (opt.split <= 0 || (unsigned)opt.split >= k.dataLen) {

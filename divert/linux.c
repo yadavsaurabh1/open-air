@@ -23,7 +23,7 @@
 // of being dropped. It removes the rule on SIGTERM/SIGINT, and with --watch-stdin when its input
 // closes (the engine holds that pipe, so the rule goes when the engine does).
 //
-// Usage: openair-divert [--ttl N] [--split N] [--fake copy|clean] [--port P ...] [--queue N]
+// Usage: openair-divert [--ttl N] [--split N] [--fake copy|clean|sni] [--port P ...] [--queue N]
 //                       [--watch-stdin] [--debug 0|1|2]
 // Needs root (the engine starts it through pkexec, or directly when it runs as root itself).
 

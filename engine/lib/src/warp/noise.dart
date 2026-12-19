@@ -237,13 +237,16 @@ Noise noiseFor(WarpSettings w) {
   );
 }
 
-/// Configured disguise first, then the rest in Hiddify's order.
+/// Configured disguise first, then SIP, then the rest in Hiddify's order.
+/// SIP goes early because some filters answer the DNS-looking handshakes and then
+/// kill the tunnel a minute or two later, while SIP keeps running.
 List<Noise> noiseOrder(WarpSettings w) {
   final first = noiseFor(w);
   if (w.protocol == 'wireguard') return [first];
   return [
     first,
+    if (first.name != 'sip') noisePresets['sip']!,
     for (final n in noisePresets.values)
-      if (n.name != first.name && n.name != 'none') n,
+      if (n.name != first.name && n.name != 'sip' && n.name != 'none') n,
   ];
 }

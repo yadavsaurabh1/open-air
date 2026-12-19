@@ -40,7 +40,7 @@ import 'warp/scanner.dart';
 import 'warp/trace.dart';
 import 'warp/xray.dart';
 
-const engineVersion = '0.4.0';
+const engineVersion = '0.4.1';
 
 /// Owns everything that runs: the split proxy, the DNS fix, WARP, and the system settings that
 /// point the device at them. [apply] makes reality match [settings].
@@ -382,7 +382,7 @@ class Engine {
             '--listen', '127.0.0.1',
             '--listen-port', '${u.proxy.port}',
             '--ttl', '${u.proxy.fakeTtl}',
-            '--fake', 'clean',
+            '--fake', 'sni',
             '--split', u.proxy.method == 'fake' ? '0' : '1',
             for (final p in divertPorts) ...['--port', '$p'],
           ]
@@ -546,9 +546,11 @@ class Engine {
     }
     final args = [
       '--ttl', '${u.proxy.fakeTtl}',
-      '--fake', 'clean',
+      '--fake', 'sni',
       '--split', '3',
       for (final p in divertPorts) ...['--port', '$p'],
+      if (Platform.isWindows)
+        for (final r in divertUdpPorts) ...['--udp-port', r],
       if (Platform.isLinux) '--watch-stdin',
     ];
     final r = Runner('proxy', _bin('openair-divert'), args);
@@ -824,7 +826,7 @@ class Engine {
       } catch (e) {
         await _stopWarp();
         warpState = 'failed';
-        warpNote = '$e';
+        warpNote = e is StateError ? e.message : '$e';
         return;
       }
     }
@@ -856,8 +858,10 @@ class Engine {
     await _usque?.stop();
     _usque = null;
     final u = Runner('masque', _bin('usque'), masqueAccount!.socksArgs(_usquePort, h2: h2));
+    // usque 5 connects only once traffic arrives ("Tunnel idle"), so listening is enough here:
+    // the trace that follows sends that traffic and is the real test
     final up = u.lines
-        .any((l) => l.contains('Connected to MASQUE server'))
+        .any((l) => l.contains('Connected to MASQUE server') || l.contains('SOCKS proxy listening'))
         .timeout(const Duration(seconds: 12), onTimeout: () => false);
     await u.start();
     if (await waitForPort(_usquePort) && await up) {
@@ -902,7 +906,8 @@ class Engine {
     _xray = x;
     if (!await waitForPort(port) || !await ready) return null;
     try {
-      return await trace(port, timeout: const Duration(seconds: 6));
+      // MASQUE sets up its tunnel on this first request, so it gets longer
+      return await trace(port, timeout: Duration(seconds: _masque ? 12 : 6));
     } catch (e) {
       Log.add('warp', '$ep: no connection ($e)');
       return null;
@@ -1126,8 +1131,9 @@ class Engine {
       await temp?.stop();
     }
     throw StateError(
-      'Registration is blocked on this network (${errors.join('; ')}). '
-      'Connect to another network once (a phone hotspot works), register, then switch back.$hint',
+      // the details of each try are in the log
+      'Cloudflare registration is blocked on this network. Connect once through another network '
+      '(a phone hotspot works) to register, then switch back.$hint',
     );
   }
 

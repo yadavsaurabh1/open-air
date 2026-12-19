@@ -42,6 +42,10 @@ const divertPorts = <int>[
   27037, 27038, 27039, 27040,
 ];
 
+/// UDP game servers whose flows get junk up front (Windows only for now): Riot's match servers,
+/// which the campus filter let run a few packets and then dropped.
+const divertUdpPorts = ['7000-8000'];
+
 bool _olderDefault(Map<String, dynamic> j) {
   final v = j['v'] ?? 1, m = j['method'];
   if (v < 2 && (m == 'tlsrec' || m == 'fake')) return true;
