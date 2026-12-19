@@ -215,14 +215,12 @@ static void blankName(unsigned char *d, unsigned len) {
     for (unsigned i = 11; i < len; i++) d[i] = 0x20;
 }
 
-// Swap the server name for an allowed one of the same length (www...google.com), so the decoy is a
-// whole, ordinary ClientHello the filter lets through. Some filters drop a connection whose first
-// ClientHello is blanked. Used with --fake sni. Returns 0 when there is no name to swap (a
-// connection to a bare address, or a name too short): then no decoy is sent, since a filter has
-// no name to block it by, and a blanked decoy would get it dropped.
+// Swap the server name for an allowed one of the same length (www...google.com, or www...g.co for
+// short names like 9gag.com), so the decoy is a whole, ordinary ClientHello the filter lets
+// through. Some filters drop a connection whose first ClientHello is blanked. Used with --fake sni.
+// Returns 0 when there is no name to swap (a connection to a bare address, or a name under 6
+// letters): then no decoy is sent, since a blanked one would get the connection dropped.
 static int swapName(unsigned char *d, unsigned len) {
-    static const char tail[] = ".google.com";
-    const unsigned tl = sizeof(tail) - 1;
     unsigned p = 5 + 4 + 2 + 32; // record header, handshake header, version, random
     if (p + 1 > len) return 0;
     p += 1 + d[p]; // session id
@@ -238,6 +236,8 @@ static int swapName(unsigned char *d, unsigned len) {
         if (type == 0 && p + 9 <= end) { // server_name: list length, name type, name length, name
             unsigned nlen = getBE16(d + p + 7);
             unsigned char *name = d + p + 9;
+            const char *tail = nlen >= 12 ? ".google.com" : ".g.co";
+            unsigned tl = (unsigned)strlen(tail);
             if (name + nlen > d + end || nlen < tl + 1) return 0;
             for (unsigned i = 0; i < nlen - tl; i++) name[i] = 'w';
             memcpy(name + nlen - tl, tail, tl);

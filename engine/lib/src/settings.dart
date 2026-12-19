@@ -78,15 +78,15 @@ class ProxySettings {
   List<String> desyncArgs() {
     final p = '$position';
     const again = ['-A', 'torst,ssl_err'];
-    const rec = ['-r', '1'];
-    final decoy = ['-f', '-1', '-t', '$fakeTtl'];
+    // The decoy is a copy of the real hello with the name swapped for an allowed one. ByeDPI's
+    // built-in one (a www.wikipedia.org hello) has its own session id, and the campus filter now
+    // cuts some of those connections right after the handshake.
+    final decoy = ['-f', '-1', '-t', '$fakeTtl', '-Q', 'orig', '-n', 'www.google.com'];
     final group = switch (method) {
-      // Send a split TLS record and a decoy together: web servers accept the record split (which
-      // holds up when many connections open at once, like a game starting), chat and game servers
-      // take the decoy. Each later retry repeats it, and the last two drop the record split for the
-      // few servers the decoy alone gets through.
-      'auto' when canFake => [...rec, ...decoy, ...again, ...rec, ...decoy, ...again, ...decoy, ...again, ...decoy],
-      'fake' when canFake => [...decoy, ...again, ...decoy, ...again, ...decoy],
+      // Decoy only, retried. Auto used to add a 1-byte TLS record split (-r 1), but the campus
+      // filter now lets such a connection finish its handshake and then drops it, so most sites
+      // hung, even ones that aren't blocked.
+      'auto' || 'fake' when canFake => [...decoy, ...again, ...decoy, ...again, ...decoy],
       'tlsrec_split' => ['-r', p, '-s', p],
       'tlsrec_disorder' => ['-r', p, '-d', p],
       'split' => ['-s', p],

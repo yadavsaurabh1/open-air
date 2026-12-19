@@ -71,10 +71,9 @@ class ProxyPage extends StatelessWidget {
           footer: Platform.isMacOS
               ? 'Automatic sends a decoy, then the real first message in two pieces. A decoy is a harmless first '
                     'message that only travels a few hops: the filter reads it, the site never gets it.'
-              : 'Automatic splits the TLS record, and where a server refuses that or the filter still '
-                    'cuts in, it tries again with a decoy. A decoy is a harmless first message that only '
-                    'travels a few hops: the filter reads it, the site never gets it. Chat and game servers '
-                    'need it, but on its own it is less dependable when many connections open at once.',
+              : 'Automatic sends a decoy ahead of each connection and tries again if the filter still cuts '
+                    'in. A decoy is a harmless first message that only travels a few hops: the filter reads '
+                    'it, the site never gets it.',
           children: [
             ChoiceRow<String>(
               title: 'How to split',

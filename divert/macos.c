@@ -188,7 +188,11 @@ static void sendDecoy(int up, const unsigned char *hello, unsigned n) {
     t[13] = 0x18; // PSH, ACK
     putBE16(t + 14, 0xFFFF);
     memcpy(p + 40, hello, n);
-    if (opt.fakeClean) blankName(p + 40, n);
+    if (opt.fakeClean == 2) {
+        if (!swapName(p + 40, n)) return;
+    } else if (opt.fakeClean) {
+        blankName(p + 40, n);
+    }
     Packet k = {.v6 = 0, .len = 40 + n, .tcpOff = 20, .headerLen = 40, .dataLen = n};
     finish(p, &k, k.len);
     // a raw IPv4 header on macOS takes its length and fragment fields in host byte order
