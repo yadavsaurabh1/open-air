@@ -196,9 +196,20 @@ int main(void) {
     f = flowOf(50002, 7000);
     g_now += 17000;
     steerIcmp(q, exceeded(q, f->tries[2], 7000));
-    g_now += 3000;
+    g_now += 1000;
     steerIcmp(q, exceeded(q, 50002, 7000));
     CHECK("near tie goes to the own port", f->port == 0);
+
+    // the own port answers 7 ms after a spare, before the clock has looked: the spare still wins
+    reset();
+    len = udp(p, ME, GAME, 50009, 7435, 40);
+    steerOut(p, len, 20, &ctx, 1);
+    f = flowOf(50009, 7435);
+    g_now += 27000;
+    steerIcmp(q, exceeded(q, f->tries[1], 7435));
+    g_now += 7000;
+    steerIcmp(q, exceeded(q, 50009, 7435));
+    CHECK("own port 7 ms behind loses, clock or no clock", f->port == 1 && f->ms[0] == 34 && f->ms[1] == 27);
 
     // a spare answers and the own port is much later: the spare stays
     reset();

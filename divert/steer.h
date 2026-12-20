@@ -30,7 +30,7 @@
 #define STEER_POOL_LO 61000
 #define STEER_POOL_N 1000
 #define STEER_WAIT_US 150000u
-#define STEER_GRACE_US 8000u
+#define STEER_GRACE_US 2000u
 #define STEER_IDLE_US 300000000ull
 // a probe is a STUN request with one attribute, so its answer can be told from a decoy's by length
 #define STEER_PROBE_LEN (STUN_LEN + 8)
@@ -208,7 +208,7 @@ static int steerIcmp(const unsigned char *p, unsigned len) {
             if (f->port < 0) {
                 // the flow's own port wins a near tie: nothing has to be rewritten then
                 if (i == 0) {
-                    steerUse(f, 0);
+                    steerUse(f, f->lead >= 0 && now - f->leadAt >= STEER_GRACE_US ? f->lead : 0);
                 } else if (f->lead < 0) {
                     f->lead = i;
                     f->leadAt = now;
