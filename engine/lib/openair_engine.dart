@@ -17,6 +17,7 @@
 export 'src/api.dart';
 export 'src/engine.dart';
 export 'src/log.dart';
+export 'src/proxy/relay.dart';
 export 'src/settings.dart';
 export 'src/system/gaming.dart' show Gaming, knownGames;
 export 'src/system/system.dart';

@@ -131,6 +131,18 @@ class MacNet implements SystemNet {
   final Backup backup;
   MacNet(String dataDir) : backup = Backup(dataDir);
 
+  /// The interface the Mac reaches the internet by, whatever tunnels sit on top of it.
+  Future<String?> primaryInterface() async {
+    try {
+      final out = await run('scutil', ['--nwi']);
+      final m = RegExp(r'^\s+(\w+) : flags', multiLine: true).firstMatch(out);
+      final name = m?.group(1);
+      return name == null || name.startsWith('utun') ? null : name;
+    } catch (_) {
+      return null;
+    }
+  }
+
   @override
   Future<String?> tunBlocker(String xray) async =>
       _isRoot() ? null : 'System-wide WARP needs the background service (Settings → Reinstall service)';

@@ -64,6 +64,16 @@ Future<void> main(List<String> argv) async {
           stderr.writeln('$e\n$st');
         },
       );
+    case 'relay':
+      // for tools/test_relay.py: the WARP backup's proxy by itself, between two SOCKS proxies
+      (String, int)? at(String? v) => v == null ? null : (v.split(':').first, int.parse(v.split(':').last));
+      await Relay(
+        port: int.parse(opt('listen-port')!),
+        warp: at(opt('fallback')),
+        direct: at(opt('upstream')),
+        memoFile: opt('memo'),
+        stall: Duration(seconds: int.tryParse(opt('stall') ?? '') ?? 10),
+      ).start();
     case 'install':
       if (Platform.isWindows) {
         await _installWindows(opt('from')!, opt('user')!, opt('old-data'));

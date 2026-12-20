@@ -37,7 +37,7 @@ fi
 
 divert="$root/divert"
 if [ ! -x "$src/openair-divert" ] || [ -n "$(find "$divert" -newer "$src/openair-divert" | head -1)" ]; then
-  clang -std=c11 -O2 -Wall -arch arm64 -arch x86_64 -mmacosx-version-min=12.0 -I "$divert" "$divert/macos.c" -o "$src/openair-divert"
+  clang -std=c11 -O2 -Wall -arch arm64 -arch x86_64 -mmacosx-version-min=12.0 -I "$divert" "$divert/proxy.c" -o "$src/openair-divert"
 fi
 
 for f in openair-engine openair-divert ciadpi xray usque; do

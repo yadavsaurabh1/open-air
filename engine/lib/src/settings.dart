@@ -18,9 +18,6 @@
 
 import 'dart:io';
 
-/// Ports the campus filter inspects by server name, not only 443. Games talk to their servers on
-/// these too: Riot chat and match 2099/5222/5223/8393-8400, HoYoverse 8088, Nightreign 10901,
-/// Steam 27015-27040. Taken from NetUnblock's port list.
 /// Write [text] to a file beside [path] and move it into place, so a power cut can't leave half a file.
 void writeWhole(String path, String text) {
   final f = File(path);
@@ -29,22 +26,10 @@ void writeWhole(String path, String text) {
   temp.renameSync(path);
 }
 
-const divertPorts = <int>[
-  443,
-  2099,
-  5222,
-  5223,
-  8088,
-  10901,
-  8393, 8394, 8395, 8396, 8397, 8398, 8399, 8400,
-  27015, 27016, 27017, 27018, 27019, 27020, 27021, 27022, 27023, 27024, 27025,
-  27026, 27027, 27028, 27029, 27030, 27031, 27032, 27033, 27034, 27035, 27036,
-  27037, 27038, 27039, 27040,
-];
-
-/// UDP game servers whose flows get junk up front (Windows only for now): Riot's match servers,
-/// which the campus filter let run a few packets and then dropped.
-const divertUdpPorts = ['7000-8000'];
+/// UDP ports whose new flows get a disguise up front on Windows and Linux: all of them but DNS, time
+/// and QUIC, the same as the relay on Android. The campus filter lets a game's flow run a few packets
+/// and then drops it.
+const divertUdpPorts = ['1-52', '54-122', '124-442', '444-852', '854-65535'];
 
 bool _olderDefault(Map<String, dynamic> j) {
   final v = j['v'] ?? 1, m = j['method'];
@@ -75,6 +60,12 @@ class ProxySettings {
     this.port = 1080,
   }) : method = method ?? (canFake ? 'auto' : 'tlsrec');
 
+  // What goes ahead of a connection that is neither TLS nor HTTP, such as a game's own protocol.
+  // A TLS decoy there got BGMI's ports reset about one time in three, and with no decoy its main
+  // connection was starved after the first answer. The filter leaves a connection that opens like
+  // SSH alone. ByeDPI sends only as many decoy bytes as the real message has, so it has to be short.
+  static const otherDecoy = r':SSH-2.0-OpenSSH_9.6\r\n';
+
   List<String> desyncArgs() {
     final p = '$position';
     const again = ['-A', 'torst,ssl_err'];
@@ -82,11 +73,16 @@ class ProxySettings {
     // built-in one (a www.wikipedia.org hello) has its own session id, and the campus filter now
     // cuts some of those connections right after the handshake.
     final decoy = ['-f', '-1', '-t', '$fakeTtl', '-Q', 'orig', '-n', 'www.google.com'];
+    final tls = ['-K', 't', ...decoy];
     final group = switch (method) {
       // Decoy only, retried. Auto used to add a 1-byte TLS record split (-r 1), but the campus
       // filter now lets such a connection finish its handshake and then drops it, so most sites
       // hung, even ones that aren't blocked.
-      'auto' || 'fake' when canFake => [...decoy, ...again, ...decoy, ...again, ...decoy],
+      'auto' || 'fake' when canFake => [
+        ...tls, ...again, ...tls, ...again, ...tls,
+        '-A', 'n', '-K', 'h', '-f', '-1', '-t', '$fakeTtl',
+        '-A', 'n', '-f', '-1', '-t', '$fakeTtl', '-l', otherDecoy,
+      ],
       'tlsrec_split' => ['-r', p, '-s', p],
       'tlsrec_disorder' => ['-r', p, '-d', p],
       'split' => ['-s', p],
@@ -162,12 +158,19 @@ class UnblockSettings {
   String applyTo; // system | apps (desktop only)
   List<String> bypass; // never through the proxy
   List<String> exclude; // Android: apps that skip the VPN while Unblock carries it
+  // macOS for now: what Unblock can't open goes through WARP, which waits in the background
+  bool warpFallback;
+  // macOS: a tunnel in front of the proxy, so programs that ignore the system proxy (games, mostly)
+  // go through Unblock too, UDP included
+  bool everyProgram;
   ProxySettings proxy;
   DnsSettings dns;
 
   UnblockSettings({
     this.enabled = false,
     this.applyTo = 'system',
+    this.warpFallback = true,
+    this.everyProgram = false,
     List<String>? bypass,
     List<String>? exclude,
     ProxySettings? proxy,
@@ -184,6 +187,8 @@ class UnblockSettings {
     'applyTo': applyTo,
     'bypass': bypass,
     'exclude': exclude,
+    'warpFallback': warpFallback,
+    'everyProgram': everyProgram,
     'proxy': proxy.toJson(),
     'dns': dns.toJson(),
   };
@@ -193,6 +198,8 @@ class UnblockSettings {
     applyTo: j['applyTo'] ?? 'system',
     bypass: (j['bypass'] as List?)?.cast<String>(),
     exclude: (j['exclude'] as List?)?.cast<String>(),
+    warpFallback: j['warpFallback'] ?? true,
+    everyProgram: j['everyProgram'] ?? false,
     proxy: ProxySettings.fromJson(Map<String, dynamic>.from(j['proxy'] ?? {})),
     dns: DnsSettings.fromJson(Map<String, dynamic>.from(j['dns'] ?? {})),
   );
@@ -349,22 +356,71 @@ class GamingSettings {
 }
 
 class Settings {
+  // how Connect gets past the filter: unblock | backup (Unblock, and WARP for what it can't open) | warp
+  String mode;
   UnblockSettings unblock;
   WarpSettings warp;
   GamingSettings gaming;
 
-  Settings({UnblockSettings? unblock, WarpSettings? warp, GamingSettings? gaming})
+  Settings({String? mode, UnblockSettings? unblock, WarpSettings? warp, GamingSettings? gaming})
     : unblock = unblock ?? UnblockSettings(),
       warp = warp ?? WarpSettings(),
-      gaming = gaming ?? GamingSettings();
+      gaming = gaming ?? GamingSettings(),
+      mode = mode ?? (backupDefault ? 'backup' : 'unblock');
 
-  Map<String, dynamic> toJson() => {'unblock': unblock.toJson(), 'warp': warp.toJson(), 'gaming': gaming.toJson()};
+  /// Where Unblock can hand what it can't open to WARP.
+  static bool get backupAvailable => true;
 
-  factory Settings.fromJson(Map<String, dynamic> j) => Settings(
-    unblock: UnblockSettings.fromJson(Map<String, dynamic>.from(j['unblock'] ?? {})),
-    warp: WarpSettings.fromJson(Map<String, dynamic>.from(j['warp'] ?? {})),
-    gaming: GamingSettings.fromJson(Map<String, dynamic>.from(j['gaming'] ?? {})),
-  );
+  /// Where that is what a new install starts with. On Windows and Linux the backup only reaches
+  /// programs that follow the system proxy, so there it is the user's choice.
+  static bool get backupDefault => Platform.isMacOS || Platform.isAndroid;
+
+  bool get connected => unblock.enabled || warp.enabled;
+
+  /// Turns the chosen mode on, or everything off. A mode is just a set of the switches underneath.
+  void connect(bool on) {
+    unblock.enabled = on && mode != 'warp';
+    warp.enabled = on && mode == 'warp';
+    if (mode != 'warp') unblock.warpFallback = mode == 'backup';
+  }
+
+  void setMode(String m) {
+    mode = m == 'backup' && !backupAvailable ? 'unblock' : m;
+    connect(connected);
+  }
+
+  /// A switch for just Unblock or just WARP, as the tray and the quick tiles have: on picks a mode that uses it.
+  void turn({required bool warp, required bool on}) {
+    if (on) mode = warp ? 'warp' : (unblock.warpFallback && backupAvailable ? 'backup' : 'unblock');
+    connect(on);
+  }
+
+  Map<String, dynamic> toJson() => {
+    'mode': mode,
+    'unblock': unblock.toJson(),
+    'warp': warp.toJson(),
+    'gaming': gaming.toJson(),
+  };
+
+  factory Settings.fromJson(Map<String, dynamic> j) {
+    final u = Map<String, dynamic>.from(j['unblock'] ?? {}), w = Map<String, dynamic>.from(j['warp'] ?? {});
+    // settings from before modes: the switches say which one it was
+    var mode = j['mode'] as String? ??
+        (w['enabled'] == true && u['enabled'] != true
+            ? 'warp'
+            : (u['warpFallback'] ?? true) && backupDefault
+            ? 'backup'
+            : 'unblock');
+    final unblock = UnblockSettings.fromJson(u);
+    // the switch underneath follows the mode, whatever an older version saved
+    if (mode != 'warp') unblock.warpFallback = mode == 'backup';
+    return Settings(
+      mode: mode,
+      unblock: unblock,
+      warp: WarpSettings.fromJson(w),
+      gaming: GamingSettings.fromJson(Map<String, dynamic>.from(j['gaming'] ?? {})),
+    );
+  }
 
   Settings copy() => Settings.fromJson(toJson());
 }

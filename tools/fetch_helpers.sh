@@ -95,6 +95,8 @@ case "$target" in
       [ -z "$masque" ] || usque "$masque" "$libs/$abi/libusque.so"
       byedpi CC="$cc/$triple-clang"
       install -m 755 "$work/byedpi/ciadpi" "$libs/$abi/libciadpi.so"
+      # the proxy that picks between ByeDPI and WARP for each connection
+      "$cc/$triple-clang" -std=c11 -O2 -Wall -I "$root/divert" "$root/divert/proxy.c" -o "$libs/$abi/libopenair-divert.so"
     done
 
     # hev-socks5-tunnel expects to be checked out as jni/ of an ndk-build project.

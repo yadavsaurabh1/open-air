@@ -25,6 +25,7 @@ import 'dns/probe.dart';
 import 'dns/server.dart';
 import 'log.dart';
 import 'proxy/front.dart';
+import 'proxy/relay.dart';
 import 'proxy/runner.dart';
 import 'settings.dart';
 import 'socks.dart';
@@ -40,7 +41,7 @@ import 'warp/scanner.dart';
 import 'warp/trace.dart';
 import 'warp/xray.dart';
 
-const engineVersion = '0.4.2';
+const engineVersion = '0.5.7';
 
 /// Owns everything that runs: the split proxy, the DNS fix, WARP, and the system settings that
 /// point the device at them. [apply] makes reality match [settings].
@@ -118,6 +119,13 @@ class Engine {
   Engine({required this.dataDir, required this.binDir, required this.system, this.exeFor, this.selfUpdate = false, bool checkUpdates = true})
     : settings = Settings(),
       updater = Updater(dataDir, base: Platform.environment['OPENAIR_UPDATE_BASE']) {
+    Log.saveTo(dataDir);
+    try {
+      for (final f in Directory(dataDir).listSync().whereType<File>()) {
+        final name = f.uri.pathSegments.last;
+        if (name.startsWith('backup-places') && f.path != _backupMemo) f.deleteSync();
+      }
+    } catch (_) {}
     final f = File(_settingsPath);
     if (f.existsSync()) {
       try {
@@ -143,7 +151,7 @@ class Engine {
   Future<void> _sampleTraffic() async {
     final u = settings.unblock, w = settings.warp;
     final (String? source, int port) = switch (null) {
-      _ when warpState == 'on' && _systemWide(w.applyTo) => ('warp', w.port),
+      _ when warpState == 'on' && _warpSystemWide => ('warp', w.port),
       _ when _front != null && (Platform.isAndroid || unblockTun) => ('front', _frontPort),
       _ when _divert != null => ('device', 0),
       _ when proxyState == 'on' && _systemProxyPort == u.proxy.port => ('device', 0),
@@ -226,6 +234,26 @@ class Engine {
 
   /// Android has no proxy setting to point apps at, so there everything goes through the VPN.
   bool _systemWide(String applyTo) => Platform.isAndroid || applyTo == 'system';
+
+  /// While Unblock's proxy runs, WARP waits in the background as a local proxy and gets whatever
+  /// Unblock can't open. WARP's switch stays as the user left it. On macOS openair-divert is the
+  /// split proxy and decides; on Android it sits in front of ByeDPI and decides; on Windows and
+  /// Linux, where Unblock works on packets, the engine's own proxy decides (proxy/relay.dart).
+  bool get _warpStandby {
+    final u = settings.unblock;
+    if (settings.warp.enabled || !u.enabled || !u.proxy.enabled || !u.warpFallback) return false;
+    if (!File(_bin('openair-divert')).existsSync()) return false;
+    if (Platform.isAndroid) return true;
+    if (Platform.isWindows || Platform.isLinux) return _canDivert && _systemWide(u.applyTo);
+    return Platform.isMacOS && (u.proxy.method == 'auto' || u.proxy.method == 'fake');
+  }
+
+  bool get _warpSystemWide => !_warpStandby && _systemWide(_warpApplyTo);
+
+  bool get _warpWanted => settings.warp.enabled || _warpStandby;
+
+  // in the background WARP is only a local proxy, never the whole device
+  String get _warpApplyTo => settings.warp.enabled ? settings.warp.applyTo : 'apps';
 
   String? _direct;
 
@@ -328,8 +356,9 @@ class Engine {
     _retryAt = null;
     _dns?.fixer?.forget();
     _dns?.clearCache();
+    _dns?.doh.reset();
     _againSystem = true;
-    if (settings.warp.enabled && warpState != 'off' && warpState != 'needs-account' && !scanning) {
+    if (_warpWanted && warpState != 'off' && warpState != 'needs-account' && !scanning) {
       _background(reconnect());
     } else {
       _background(apply());
@@ -341,7 +370,7 @@ class Engine {
   static const _retryPauses = [30, 60, 120, 300];
 
   void _retryFailed() {
-    if (!settings.warp.enabled || warpState != 'failed' || scanning) {
+    if (!_warpWanted || warpState != 'failed' || scanning) {
       _retryAt = null;
       return;
     }
@@ -376,6 +405,11 @@ class Engine {
     // macOS: ByeDPI can't send decoys there, so the decoy methods run openair-divert's own proxy
     final decoyMethod = u.proxy.method == 'auto' || u.proxy.method == 'fake';
     final ownProxy = Platform.isMacOS && decoyMethod && File(_bin('openair-divert')).existsSync();
+    // macOS, every program: a tunnel takes the whole device and hands it to the proxy, which must
+    // then leave by the real interface
+    if (ownProxy && wantProxy && u.everyProgram && _systemWide(u.applyTo) && system is MacNet) {
+      _direct = await system.primaryInterface();
+    }
     final exe = _bin(ownProxy ? 'openair-divert' : 'ciadpi');
     final args = ownProxy
         ? [
@@ -384,7 +418,13 @@ class Engine {
             '--ttl', '${u.proxy.fakeTtl}',
             '--fake', 'sni',
             '--split', u.proxy.method == 'fake' ? '0' : '1',
-            for (final p in divertPorts) ...['--port', '$p'],
+            '--all-ports',
+            '--other-decoy',
+            if (_direct != null) ...[
+              '--out-if', _direct!,
+              for (final r in warpRanges) ...['--udp-skip', r],
+            ],
+            if (u.warpFallback) ...['--fallback', '127.0.0.1:${settings.warp.port}', '--memo', _backupMemo, '--debug', '1'],
           ]
         : [
             '-i',
@@ -394,6 +434,14 @@ class Engine {
             ...(Platform.isMacOS && decoyMethod ? ['-r', '1'] : u.proxy.desyncArgs()),
           ];
     if (!wantProxy || [exe, ...args].join(' ') != _proxyArgs.join(' ')) {
+      // the tunnel goes first: while it is up, a proxy that no longer leaves by the real interface
+      // would send everything straight back into it
+      if (unblockTun && !Platform.isAndroid) {
+        await _front?.stop();
+        _front = null;
+        _frontKey = '';
+        unblockTun = false;
+      }
       await _proxy?.stop();
       _proxy = null;
       proxyState = 'off';
@@ -469,12 +517,12 @@ class Engine {
       w.mtu,
       w.locations,
       w.strictLocation,
-      if (!Platform.isAndroid) [w.applyTo, w.exclude],
+      if (!Platform.isAndroid) [_warpApplyTo, w.exclude],
     ]);
     final changed = key != _warpKey;
     if (changed && _xray != null) await _stopWarp();
     _warpKey = key;
-    if (!w.enabled) {
+    if (!_warpWanted) {
       await _stopWarp();
       warpState = 'off';
       warpNote = '';
@@ -495,21 +543,62 @@ class Engine {
     await _applyFront(wantProxy);
     // WARP on the whole device already tunnels everything, so the packet helper would be redundant
     await _applyDivert(divert && !(warpState == 'on' && warpTun), u);
+    await _applyBackupProxy(_divert != null && _warpStandby);
 
     // what the whole device goes through; WARP's TUN needs no proxy setting
     int? port;
     var exclude = const <String>[];
-    if (warpState == 'on' && _systemWide(w.applyTo)) {
+    if (warpState == 'on' && _warpSystemWide) {
       if (!warpTun) (port, exclude) = (w.port, w.exclude);
     } else if (_front != null && Platform.isAndroid) {
       (port, exclude) = (_frontPort, u.exclude);
     } else if (!divert && proxyState == 'on' && _systemWide(u.applyTo)) {
+      (port, exclude) = (u.proxy.port, u.exclude);
+    } else if (_backupProxy != null) {
       (port, exclude) = (u.proxy.port, u.exclude);
     }
     await _setSystemProxy(port, u.bypass, Platform.isAndroid ? exclude : const []);
   }
 
   int get _frontPort => settings.unblock.proxy.port + 1;
+
+  // Windows and Linux: the proxy the system points at while the WARP backup is on. The packet
+  // helper still disguises every program; programs that follow the system proxy also get WARP for
+  // what Unblock can't open.
+  Relay? _backupProxy;
+  String _backupProxyKey = '';
+
+  Future<void> _applyBackupProxy(bool want) async {
+    final key = want ? '${settings.unblock.proxy.port} ${settings.warp.port}' : '';
+    if (key != _backupProxyKey) {
+      await _backupProxy?.stop();
+      _backupProxy = null;
+      _backupProxyKey = '';
+    }
+    if (!want || _backupProxy != null) return;
+    final relay = Relay(
+      port: settings.unblock.proxy.port,
+      warp: ('127.0.0.1', settings.warp.port),
+      memoFile: _backupMemo,
+    );
+    try {
+      await relay.start();
+      _backupProxy = relay;
+      _backupProxyKey = key;
+      Log.add('proxy', "backup proxy on 127.0.0.1:${settings.unblock.proxy.port} (WARP for what Unblock can't open)");
+    } catch (e) {
+      Log.add('proxy', 'the backup proxy did not start: $e');
+    }
+  }
+
+  // Android: the proxy between the front and ByeDPI. It disguises new UDP flows, and with the WARP
+  // backup on it sends what Unblock can't open to WARP.
+  Runner? _relay;
+  int get _relayPort => settings.unblock.proxy.port + 2;
+
+  // places that needed WARP after the app had already seen Unblock fail there
+  // The list starts again with each engine version: a newer Unblock may open what an older one couldn't.
+  String get _backupMemo => '$dataDir${Platform.pathSeparator}backup-places-$engineVersion';
 
   // what the DNS fixer's verdicts were tested through
   bool _fixerTunnelled = false;
@@ -548,9 +637,10 @@ class Engine {
       '--ttl', '${u.proxy.fakeTtl}',
       '--fake', 'sni',
       '--split', '3',
-      for (final p in divertPorts) ...['--port', '$p'],
-      if (Platform.isWindows)
-        for (final r in divertUdpPorts) ...['--udp-port', r],
+      '--all-ports',
+      '--other-decoy',
+      for (final r in divertUdpPorts) ...['--udp-port', r],
+      for (final r in warpRanges) ...['--udp-skip', r],
       if (Platform.isLinux) '--watch-stdin',
     ];
     final r = Runner('proxy', _bin('openair-divert'), args);
@@ -611,17 +701,44 @@ class Engine {
       unblockTunNote = '';
     }
     final want = (Platform.isAndroid && (_dns != null || wantProxy) && (!wantProxy || proxyState == 'on')) || tun;
-    final key = jsonEncode([wantProxy, u.proxy.port, _dns != null, system.dnsPort, tun, u.exclude]);
+    final relayed = Platform.isAndroid && wantProxy && File(_bin('openair-divert')).existsSync();
+    final backup = relayed && _warpStandby;
+    final key = jsonEncode([wantProxy, u.proxy.port, _dns != null, system.dnsPort, tun, u.exclude, relayed, backup, settings.warp.port, u.proxy.fakeTtl]);
     if (!want || key != _frontKey) {
       await _front?.stop();
+      await _relay?.stop();
       _front = null;
+      _relay = null;
       unblockTun = false;
     }
     if (!want || _front != null) return;
+    if (relayed) {
+      final relay = Runner('proxy', _bin('openair-divert'), [
+        '--listen', '127.0.0.1',
+        '--listen-port', '$_relayPort',
+        '--all-ports',
+        '--ttl', '${u.proxy.fakeTtl}',
+        '--upstream', '127.0.0.1:${u.proxy.port}',
+        if (backup) ...['--fallback', '127.0.0.1:${settings.warp.port}', '--memo', _backupMemo],
+        '--debug', '1',
+      ]);
+      await relay.start();
+      if (await waitForPort(_relayPort)) {
+        _relay = relay;
+      } else {
+        await relay.stop();
+        Log.add('proxy', 'the relay did not start, so games over UDP get no disguise${backup ? ' and Unblock runs without the WARP backup' : ''}');
+      }
+    }
     final cfg = frontConfig(
       port: _frontPort,
       dnsPort: _dns != null ? system.dnsPort : null,
-      proxyPort: wantProxy ? u.proxy.port : null,
+      proxyPort: !wantProxy ? null : (_relay != null ? _relayPort : u.proxy.port),
+      udpPort: _relay != null
+          ? _relayPort
+          : tun && Platform.isMacOS
+          ? u.proxy.port
+          : null,
       tun: tun,
       exclude: u.exclude,
     );
@@ -631,7 +748,7 @@ class Engine {
       _front = front;
       _frontKey = key;
       unblockTun = tun;
-      if (tun) Log.add('unblock', 'every program on this PC now goes through the split proxy');
+      if (tun) Log.add('unblock', 'every program on this ${Platform.isMacOS ? 'Mac' : 'PC'} now goes through Unblock');
     } else {
       await front.stop();
       Log.add('unblock', 'Xray did not start, so the DNS fix only covers what asks it directly');
@@ -931,7 +1048,7 @@ class Engine {
       );
     }
     if (settings.warp.double) await _goDouble(ep, r);
-    if (!Platform.isAndroid && settings.warp.applyTo == 'system') await _goSystemWide(ep);
+    if (!Platform.isAndroid && _warpApplyTo == 'system') await _goSystemWide(ep);
     _monitor?.cancel();
     _monitor = Timer.periodic(const Duration(seconds: 30), (_) => _check());
   }
@@ -1011,7 +1128,7 @@ class Engine {
   Future<void> reconnect() => _reconnect ??= _replacing(() async {
     _reconnect = null;
     await _stopWarp();
-    if (settings.warp.enabled && (account != null || _masque)) await _startWarpSafely();
+    if (_warpWanted && (account != null || _masque)) await _startWarpSafely();
     await _apply();
   });
 
@@ -1060,7 +1177,7 @@ class Engine {
       await _stopXrayOnly();
       _noise = null;
       scanning = false;
-      if (wasOn && settings.warp.enabled) {
+      if (wasOn && _warpWanted) {
         await _startWarp();
         await _apply();
       }
@@ -1223,11 +1340,12 @@ class Engine {
     return _state();
   }
 
-  bool get _waiting => !online && settings.warp.enabled && warpState != 'off' && warpState != 'needs-account';
+  bool get _waiting => !online && _warpWanted && warpState != 'off' && warpState != 'needs-account';
 
   Map<String, dynamic> _state() => {
     'version': engineVersion,
     'started': _started,
+    'logFile': Log.file,
     'network': {'online': online, 'since': offlineSince?.toIso8601String()},
     'platform': Platform.operatingSystem,
     'update': updater.toJson(),
@@ -1245,8 +1363,9 @@ class Engine {
       'retryAt': warpState == 'failed' && online ? _retryAt?.toIso8601String() : null,
       'masqueAccount': masqueAccount?.publicJson(),
       'double': warpDouble,
-      'systemWide': warpState == 'on' && _systemWide(settings.warp.applyTo) && (Platform.isAndroid || warpTun),
-      'systemNote': _systemWide(settings.warp.applyTo) ? warpTunNote : '',
+      'systemWide': warpState == 'on' && _warpSystemWide && (Platform.isAndroid || warpTun),
+      'systemNote': _warpSystemWide ? warpTunNote : '',
+      'standby': _warpStandby,
       'exitAccount': exitAccount?.publicJson(),
       'trace': warpTrace?.toJson(),
       'city': warpTrace == null ? null : colos[warpTrace!.colo],
@@ -1277,6 +1396,8 @@ class Engine {
     await _setSystemProxy(null, settings.unblock.bypass);
     await _setSystemDns(false);
     await _front?.stop();
+    await _relay?.stop();
+    await _backupProxy?.stop();
     await _proxy?.stop();
     await _divert?.stop();
     await _dns?.stop();

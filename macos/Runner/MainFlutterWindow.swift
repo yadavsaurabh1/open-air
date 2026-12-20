@@ -17,6 +17,7 @@ class MainFlutterWindow: NSWindow {
       switch call.method {
       case "show": self?.showWindow()
       case "hide": self?.hideToMenuBar()
+      case "icon": return result(Self.icon(call.arguments as? String ?? ""))
       default: return result(FlutterMethodNotImplemented)
       }
       result(nil)
@@ -24,6 +25,23 @@ class MainFlutterWindow: NSWindow {
     self.channel = channel
 
     super.awakeFromNib()
+  }
+
+  // A program's icon as a small PNG, from its bundle path or, failing that, its name in Applications.
+  static func icon(_ app: String) -> FlutterStandardTypedData? {
+    let path = app.hasPrefix("/") ? app : "/Applications/\(app).app"
+    guard FileManager.default.fileExists(atPath: path) else { return nil }
+    let side = 64
+    guard let rep = NSBitmapImageRep(
+      bitmapDataPlanes: nil, pixelsWide: side, pixelsHigh: side, bitsPerSample: 8, samplesPerPixel: 4,
+      hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)
+    else { return nil }
+    NSGraphicsContext.saveGraphicsState()
+    NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+    NSWorkspace.shared.icon(forFile: path).draw(in: NSRect(x: 0, y: 0, width: side, height: side))
+    NSGraphicsContext.restoreGraphicsState()
+    guard let png = rep.representation(using: .png, properties: [:]) else { return nil }
+    return FlutterStandardTypedData(bytes: png)
   }
 
   // Closing hides the window; OpenAir stays in the menu bar. Quitting exits the process instead.

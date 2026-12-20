@@ -17,9 +17,10 @@
 import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
-import 'package:openair_engine/openair_engine.dart' show ProxySettings;
+import 'package:openair_engine/openair_engine.dart' show ProxySettings, Settings;
 
 import '../../core/app_state.dart';
+import '../status.dart';
 import '../theme.dart';
 import '../widgets.dart';
 
@@ -57,12 +58,10 @@ class ProxyPage extends StatelessWidget {
       children: [
         Section(
           children: [
-            Row2(
-              title: 'Status',
-              below: StatusLine(
-                x.enabled && a.settings.unblock.enabled ? '${a.proxy['state']}' : 'off',
-                x.enabled && a.settings.unblock.enabled ? '${a.proxy['note']}' : 'Off',
-              ),
+            StatusRow(
+              Icons.call_split_rounded,
+              x.enabled && a.settings.unblock.enabled ? '${a.proxy['state']}' : 'off',
+              x.enabled && a.settings.unblock.enabled ? '${a.proxy['note'] ?? ''}' : 'Off',
             ),
           ],
         ),
@@ -124,6 +123,44 @@ class ProxyPage extends StatelessWidget {
               ),
           ],
         ),
+        if (Platform.isMacOS && (x.method == 'auto' || x.method == 'fake') && a.settings.mode != 'warp')
+          Section(
+            title: 'Programs that ignore the system proxy',
+            footer:
+                'Most games and some apps ignore the system proxy. With this on, a tunnel carries every program '
+                'through Unblock, and games over UDP get a disguise too. Everything takes one more hop inside '
+                'this Mac, so leave it off if browsers are all you need.',
+            children: [
+              SwitchRow(
+                title: 'Cover every program',
+                subtitle: !a.settings.unblock.everyProgram
+                    ? 'Off: only programs that follow the system proxy use Unblock.'
+                    : a.proxy['everyProgram'] == true
+                    ? 'On. Every program on this Mac goes through Unblock.'
+                    : '${a.proxy['everyProgramNote'] ?? ''}'.isNotEmpty
+                    ? '${a.proxy['everyProgramNote']}'
+                    : 'On. Starts when you connect.',
+                value: a.settings.unblock.everyProgram,
+                onChanged: (v) => a.change((s) => s.unblock.everyProgram = v),
+              ),
+            ],
+          ),
+        if (Settings.backupAvailable && ownCore && a.settings.mode != 'warp')
+          Section(
+            title: 'When Unblock can\'t open something',
+            footer:
+                'Each connection tries Unblock first. If the filter stops it, the same request goes through WARP '
+                'instead, and that place uses WARP for the next half hour. What Unblock opens is not affected.'
+                '${Platform.isWindows || Platform.isLinux ? ' This covers browsers and other programs that follow the system proxy. Games stay on Unblock alone.' : ''}',
+            children: [
+              SwitchRow(
+                title: 'Send it through WARP',
+                subtitle: _fallbackLine(a),
+                value: a.settings.mode == 'backup',
+                onChanged: (v) => a.change((s) => s.setMode(v ? 'backup' : 'unblock')),
+              ),
+            ],
+          ),
         Section(
           title: 'Proxy',
           children: [
@@ -147,4 +184,10 @@ class ProxyPage extends StatelessWidget {
       ],
     );
   }
+}
+
+String _fallbackLine(AppState a) {
+  if (a.settings.mode != 'backup') return 'Off: what Unblock can\'t open stays blocked.';
+  if (!a.settings.unblock.enabled) return 'On. WARP starts in the background when you connect.';
+  return '${backupLine(a)}.';
 }

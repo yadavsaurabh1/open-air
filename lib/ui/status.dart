@@ -73,27 +73,47 @@ String unblockLine(AppState a) {
   return s[0].toUpperCase() + s.substring(1);
 }
 
+/// WARP is running only to catch what Unblock can't open.
+bool standby(AppState a) => a.settings.unblock.enabled && a.settings.mode == 'backup' && a.warp['standby'] == true;
+
+String warpState(AppState a) => a.settings.warp.enabled || standby(a) ? '${a.warp['state']}' : 'off';
+
+String backupLine(AppState a) => switch (a.warp['state']) {
+  'on' => 'Ready for what Unblock can\'t open',
+  'needs-account' => 'The WARP backup needs an account',
+  'failed' => 'The WARP backup isn\'t connecting right now',
+  _ => 'WARP backup is connecting',
+};
+
+const modeNames = {'unblock': 'Unblock', 'backup': 'Unblock with WARP backup', 'warp': 'WARP'};
+const modeShort = {'unblock': 'Unblock', 'backup': 'Unblock + WARP', 'warp': 'WARP'};
+
+String overallHead(AppState a) => switch (overallState(a)) {
+  'on' => 'Connected',
+  'starting' => 'Connecting…',
+  'failed' => 'Something needs a look',
+  'waiting' => 'No network',
+  _ => 'Not connected',
+};
+
 String overallLine(AppState a) {
   if (!a.online) return 'No network connection';
-  final parts = <String>[];
-  if (a.settings.unblock.enabled) {
-    parts.add(switch (unblockState(a)) {
-      'on' => 'Unblocking',
-      'failed' => 'Unblock failed',
-      _ => 'Unblock starting',
-    });
-  }
-  if (a.settings.warp.enabled) {
-    final t = a.trace;
-    parts.add(switch (a.warp['state']) {
-      'on' when t != null => 'WARP · ${a.warp['city'] ?? t['colo']} ${t['ms']} ms',
-      'on' => 'WARP connected',
-      'failed' => 'WARP failed',
-      'needs-account' => 'WARP needs an account',
-      _ => 'WARP connecting',
-    });
-  }
-  return parts.isEmpty ? 'Everything is off' : parts.join(' · ');
+  final s = a.settings;
+  if (s.warp.enabled && !s.unblock.enabled) return warpLine(a);
+  if (!s.unblock.enabled) return 'Everything is off';
+  final u = switch (unblockState(a)) {
+    'on' => 'Unblocking',
+    'failed' => 'Unblock failed',
+    _ => 'Unblock starting',
+  };
+  if (s.warp.enabled) return '$u · ${warpLine(a)}';
+  if (!standby(a)) return unblockState(a) == 'failed' ? unblockLine(a) : u;
+  return '$u · ${switch (a.warp['state']) {
+    'on' => 'WARP backup ready',
+    'needs-account' => 'WARP backup needs an account',
+    'failed' => 'WARP backup down',
+    _ => 'WARP backup connecting',
+  }}';
 }
 
 String overallState(AppState a) {
@@ -124,4 +144,11 @@ String onFor(Map<String, dynamic> t) {
   if (d.inMinutes < 1) return 'On for less than a minute';
   if (d.inHours < 1) return 'On for ${d.inMinutes} min';
   return 'On for ${d.inHours} h ${d.inMinutes % 60} min';
+}
+
+String onTime(Map<String, dynamic> t) {
+  final d = DateTime.now().difference(DateTime.tryParse('${t['since']}') ?? DateTime.now());
+  if (d.inMinutes < 1) return '< 1 min';
+  if (d.inHours < 1) return '${d.inMinutes} min';
+  return '${d.inHours} h ${d.inMinutes % 60} min';
 }

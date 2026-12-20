@@ -19,6 +19,7 @@ import 'dart:io';
 import 'package:material_ui/material_ui.dart';
 
 import '../core/app_state.dart';
+import 'connect.dart';
 import 'logo.dart';
 import 'pages/about.dart';
 import 'pages/check.dart';
@@ -59,6 +60,23 @@ enum Spot {
 
   final String label;
   const Spot(this.label);
+
+  IconData get icon => switch (this) {
+    overview => Icons.space_dashboard_rounded,
+    unblock => Icons.lock_open_rounded,
+    proxy => Icons.call_split_rounded,
+    dns => Icons.dns_rounded,
+    unblockExclude || warpExclude => Icons.apps_rounded,
+    warp => Icons.cloud_rounded,
+    warpProtocol => Icons.masks_rounded,
+    warpServers => Icons.public_rounded,
+    warpAccount => Icons.person_rounded,
+    gaming => Icons.sports_esports_rounded,
+    check => Icons.travel_explore_rounded,
+    log => Icons.receipt_long_rounded,
+    settings => Icons.settings_rounded,
+    about => Icons.info_rounded,
+  };
 }
 
 Widget pageFor(Spot s) => switch (s) {
@@ -200,20 +218,22 @@ class _ShellState extends State<Shell> {
       body: Row(
         children: [
           SizedBox(
-            width: 252,
-            child: ColoredBox(
+            width: sidebarWidth - 1,
+            child: Material(
               color: p.sidebar,
-              child: Sidebar(selected: _spot, onSelect: (s) => setState(() => _spot = s)),
+              child: SafeArea(
+                right: false,
+                bottom: false,
+                child: Sidebar(selected: _spot, onSelect: (s) => setState(() => _spot = s)),
+              ),
             ),
           ),
           VerticalDivider(width: 1, thickness: 1, color: p.line),
           Expanded(
-            child: Align(
-              alignment: Alignment.topCenter,
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 720),
-                child: KeyedSubtree(key: ValueKey(_spot), child: pageFor(_spot)),
-              ),
+            child: SafeArea(
+              left: false,
+              bottom: false,
+              child: KeyedSubtree(key: ValueKey(_spot), child: pageFor(_spot)),
             ),
           ),
         ],
@@ -231,109 +251,176 @@ class Sidebar extends StatelessWidget {
   Widget build(BuildContext context) {
     final a = AppScope.of(context);
     final p = Palette.of(context);
-    final u = a.settings.unblock, w = a.settings.warp;
     final wide = selected != null;
 
-    Widget item(Spot s, {int depth = 0, bool last = false, Widget? trailing, String? state, String? sub}) {
-      final on = selected == s;
-      return _TreeRow(
-        depth: depth,
-        last: last,
-        selected: on,
-        onTap: () => onSelect(s),
-        state: state,
-        label: s.label,
-        sub: sub,
-        trailing: trailing,
-        roomy: !wide,
-      );
-    }
+    Widget item(Spot s, {bool child = false, String? state}) => _NavRow(
+      spot: s,
+      child: child,
+      selected: selected == s,
+      onTap: () => onSelect(s),
+      state: state,
+      roomy: !wide,
+    );
 
-    return ListView(
-      padding: EdgeInsets.fromLTRB(10, wide ? 18 : 8, 10, 16),
+    Widget label(String text) => Padding(
+      padding: const EdgeInsets.fromLTRB(10, 16, 10, 6),
+      child: Text(
+        text,
+        style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: p.muted, letterSpacing: 0.2),
+      ),
+    );
+
+    return Column(
       children: [
         if (wide)
-          InkWell(
-            borderRadius: BorderRadius.circular(8),
-            onTap: () => onSelect(Spot.overview),
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),
-              child: Row(
-                children: [
-                  const Logo(size: 30, tile: true),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(18, 20, 18, 12),
+            child: Row(
+              children: [
+                const Logo(size: 28, tile: true),
+                const SizedBox(width: 10),
+                const Text('OpenAir', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600, letterSpacing: -0.2)),
+              ],
+            ),
+          ),
+        Expanded(
+          child: ListView(
+            padding: const EdgeInsets.fromLTRB(10, 4, 10, 10),
+            children: [
+              item(Spot.overview),
+              label('Ways to connect'),
+              item(Spot.unblock, state: unblockState(a)),
+              item(Spot.proxy, child: true),
+              item(Spot.dns, child: true),
+              if (Platform.isAndroid) item(Spot.unblockExclude, child: true),
+              const SizedBox(height: 4),
+              item(Spot.warp, state: warpState(a)),
+              item(Spot.warpProtocol, child: true),
+              item(Spot.warpServers, child: true),
+              item(Spot.warpExclude, child: true),
+              item(Spot.warpAccount, child: true),
+              label('Tools'),
+              if (Platform.isWindows) item(Spot.gaming, state: a.settings.gaming.enabled ? 'on' : null),
+              item(Spot.check),
+              item(Spot.log),
+              label('App'),
+              item(Spot.settings),
+              item(Spot.about),
+            ],
+          ),
+        ),
+        const _ConnectBar(),
+      ],
+    );
+  }
+}
+
+class _NavRow extends StatelessWidget {
+  final Spot spot;
+  final bool child, selected, roomy;
+  final VoidCallback onTap;
+  final String? state;
+
+  const _NavRow({
+    required this.spot,
+    required this.child,
+    required this.selected,
+    required this.onTap,
+    required this.roomy,
+    this.state,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final p = Palette.of(context);
+    final ink = selected ? p.accent : (child ? p.muted : p.text);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 1),
+      child: Material(
+        color: selected ? p.accent.withValues(alpha: 0.13) : Colors.transparent,
+        borderRadius: BorderRadius.circular(7),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          child: SizedBox(
+            height: roomy ? 46 : (child ? 30 : 34),
+            child: Row(
+              children: [
+                SizedBox(width: child ? 37 : 10),
+                if (!child) ...[
+                  Icon(spot.icon, size: roomy ? 20 : 17, color: selected ? p.accent : p.muted),
                   const SizedBox(width: 10),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const Text('OpenAir', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
-                        Text(
-                          overallLine(a),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(fontSize: 11.5, color: p.muted),
-                        ),
-                      ],
+                ],
+                Expanded(
+                  child: Text(
+                    spot.label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: roomy ? 15 : (child ? 13 : 13.5),
+                      fontWeight: selected ? FontWeight.w600 : (child ? FontWeight.w400 : FontWeight.w500),
+                      color: ink,
                     ),
                   ),
-                ],
-              ),
+                ),
+                if (state != null && state != 'off') Dot(p.forState(state), size: 7),
+                if (roomy) Icon(Icons.chevron_right_rounded, size: 18, color: p.muted),
+                const SizedBox(width: 10),
+              ],
             ),
-          )
-        else
-          Padding(padding: const EdgeInsets.fromLTRB(8, 4, 8, 12), child: StatusLine(overallState(a), overallLine(a))),
-        SizedBox(height: wide ? 18 : 4),
-        item(
-          Spot.unblock,
-          state: unblockState(a),
-          sub: wide ? null : unblockLine(a),
-          trailing: Toggle(u.enabled, (v) => a.change((s) => s.unblock.enabled = v)),
-        ),
-        item(
-          Spot.proxy,
-          depth: 1,
-          trailing: Toggle(
-            u.proxy.enabled,
-            u.enabled ? (v) => a.change((s) => s.unblock.proxy.enabled = v) : null,
-            small: true,
           ),
         ),
-        item(
-          Spot.dns,
-          depth: 1,
-          last: !Platform.isAndroid,
-          trailing: Toggle(
-            u.dns.enabled,
-            u.enabled ? (v) => a.change((s) => s.unblock.dns.enabled = v) : null,
-            small: true,
+      ),
+    );
+  }
+}
+
+// Connect from any page: it sits under the list.
+class _ConnectBar extends StatelessWidget {
+  const _ConnectBar();
+
+  @override
+  Widget build(BuildContext context) {
+    final a = AppScope.of(context);
+    final p = Palette.of(context);
+    final on = a.settings.connected;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(10, 0, 10, 12),
+      child: Material(
+        color: p.card,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(10),
+          side: BorderSide(color: p.line),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: () => a.change((s) => s.connect(!on)),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(12, 9, 4, 9),
+            child: Row(
+              children: [
+                Dot(p.forState(overallState(a))),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(overallHead(a), style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+                      Text(
+                        modeShort[a.settings.mode] ?? '',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 11.5, color: p.muted),
+                      ),
+                    ],
+                  ),
+                ),
+                Toggle(on, (v) => a.change((s) => s.connect(v)), small: true),
+              ],
+            ),
           ),
         ),
-        if (Platform.isAndroid) item(Spot.unblockExclude, depth: 1, last: true),
-        const SizedBox(height: 6),
-        item(
-          Spot.warp,
-          state: w.enabled ? '${a.warp['state']}' : 'off',
-          sub: wide ? null : warpLine(a),
-          trailing: Toggle(w.enabled, (v) => a.change((s) => s.warp.enabled = v)),
-        ),
-        item(Spot.warpProtocol, depth: 1),
-        item(Spot.warpServers, depth: 1),
-        item(Spot.warpExclude, depth: 1),
-        item(Spot.warpAccount, depth: 1, last: true),
-        Padding(
-          padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 8),
-          child: Divider(height: 1, color: p.line),
-        ),
-        if (Platform.isWindows)
-          item(
-            Spot.gaming,
-            trailing: Toggle(a.settings.gaming.enabled, (v) => a.change((s) => s.gaming.enabled = v), small: true),
-          ),
-        item(Spot.check),
-        item(Spot.log),
-        item(Spot.settings),
-        item(Spot.about),
-      ],
+      ),
     );
   }
 }
@@ -344,13 +431,15 @@ class _PhoneHome extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final a = AppScope.of(context);
+    final p = Palette.of(context);
     final u = a.settings.unblock, w = a.settings.warp;
+    final sysNote = '${a.system['note'] ?? ''}';
     void go(Spot s) => Shell.go(context, s);
 
-    Widget link(Spot s, IconData icon, {Widget? trailing}) => Row2(
-      leading: Icon(icon, color: Palette.of(context).muted),
+    Widget link(Spot s) => Row2(
+      leading: Icon(s.icon, color: p.muted),
       title: s.label,
-      trailing: trailing ?? const Chevron(),
+      opens: true,
       onTap: () => go(s),
     );
 
@@ -372,67 +461,38 @@ class _PhoneHome extends StatelessWidget {
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
             sliver: SliverList.list(
               children: [
-                _Hero(state: overallState(a), line: overallLine(a)),
-                const SizedBox(height: 20),
+                if (sysNote.isNotEmpty) Note(sysNote, warn: true),
+                const _Hero(),
+                const SizedBox(height: 24),
+                const _Heading('How to connect'),
+                const ModePicker(),
+                const SizedBox(height: 24),
                 Section(
+                  title: 'Set up',
                   children: [
                     _Feature(
-                      icon: Icons.lock_open_rounded,
+                      icon: Spot.unblock.icon,
                       title: 'Unblock',
                       state: unblockState(a),
-                      line: u.enabled
-                          ? unblockLine(a)
-                          : 'For sites and apps this network blocks. Fast, keeps your own connection.',
-                      value: u.enabled,
-                      onChanged: (v) => a.change((s) => s.unblock.enabled = v),
+                      line: u.enabled ? unblockLine(a) : 'Split proxy, DNS fix, excluded apps',
                       onTap: () => go(Spot.unblock),
                     ),
-                    link(
-                      Spot.proxy,
-                      Icons.call_split_rounded,
-                      trailing: Toggle(
-                        u.proxy.enabled,
-                        u.enabled ? (v) => a.change((s) => s.unblock.proxy.enabled = v) : null,
-                        small: true,
-                      ),
-                    ),
-                    link(
-                      Spot.dns,
-                      Icons.dns_rounded,
-                      trailing: Toggle(
-                        u.dns.enabled,
-                        u.enabled ? (v) => a.change((s) => s.unblock.dns.enabled = v) : null,
-                        small: true,
-                      ),
-                    ),
-                    link(Spot.unblockExclude, Icons.apps_rounded),
-                  ],
-                ),
-                Section(
-                  children: [
                     _Feature(
-                      icon: Icons.cloud_rounded,
+                      icon: Spot.warp.icon,
                       title: 'WARP',
-                      state: w.enabled ? '${a.warp['state']}' : 'off',
-                      line: w.enabled ? warpLine(a) : 'For anything Unblock doesn\'t open. Goes through Cloudflare.',
-                      value: w.enabled,
-                      onChanged: (v) => a.change((s) => s.warp.enabled = v),
+                      state: warpState(a),
+                      line: w.enabled
+                          ? warpLine(a)
+                          : standby(a)
+                          ? backupLine(a)
+                          : 'Location, protocol, servers, account',
                       onTap: () => go(Spot.warp),
                     ),
-                    link(Spot.warpProtocol, Icons.masks_rounded),
-                    link(Spot.warpServers, Icons.public_rounded),
-                    link(Spot.warpExclude, Icons.apps_rounded),
-                    link(Spot.warpAccount, Icons.person_rounded),
                   ],
                 ),
                 Section(
                   title: 'More',
-                  children: [
-                    link(Spot.check, Icons.travel_explore_rounded),
-                    link(Spot.log, Icons.receipt_long_rounded),
-                    link(Spot.settings, Icons.settings_rounded),
-                    link(Spot.about, Icons.info_rounded),
-                  ],
+                  children: [link(Spot.check), link(Spot.log), link(Spot.settings), link(Spot.about)],
                 ),
               ],
             ),
@@ -443,57 +503,99 @@ class _PhoneHome extends StatelessWidget {
   }
 }
 
+class _Heading extends StatelessWidget {
+  final String text;
+  const _Heading(this.text);
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+    child: Text(
+      text,
+      style: Theme.of(
+        context,
+      ).textTheme.titleSmall?.copyWith(color: Palette.of(context).accent, fontWeight: FontWeight.w600),
+    ),
+  );
+}
+
 class _Hero extends StatelessWidget {
-  final String state, line;
-  const _Hero({required this.state, required this.line});
+  const _Hero();
 
   @override
   Widget build(BuildContext context) {
+    final a = AppScope.of(context);
     final s = Theme.of(context).colorScheme;
-    final (bg, fg, icon, head) = switch (state) {
-      'on' => (s.primaryContainer, s.onPrimaryContainer, Icons.verified_user_rounded, 'Connected'),
-      'starting' => (s.tertiaryContainer, s.onTertiaryContainer, Icons.sync_rounded, 'Connecting'),
-      'failed' => (s.errorContainer, s.onErrorContainer, Icons.error_rounded, 'Something needs a look'),
-      'waiting' => (s.surfaceContainerHighest, s.onSurfaceVariant, Icons.wifi_off_rounded, 'No network'),
-      _ => (s.surfaceContainerHighest, s.onSurfaceVariant, Icons.shield_outlined, 'Everything is off'),
+    final state = overallState(a);
+    final (bg, fg) = switch (state) {
+      'on' => (s.primaryContainer, s.onPrimaryContainer),
+      'starting' => (s.surfaceContainerHigh, s.onSurface),
+      'failed' => (s.errorContainer, s.onErrorContainer),
+      _ => (s.surfaceContainerHigh, s.onSurface),
     };
-    return Material(
-      color: bg,
-      borderRadius: BorderRadius.circular(28),
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(20, 20, 20, 20),
-        child: Row(
-          children: [
-            Icon(icon, size: 36, color: fg),
-            const SizedBox(width: 16),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+    final t = a.traffic;
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 260),
+      decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(28)),
+      padding: const EdgeInsets.fromLTRB(20, 26, 20, 22),
+      child: Column(
+        children: [
+          const PowerButton(size: 104),
+          const SizedBox(height: 14),
+          Text(
+            overallHead(a),
+            style: TextStyle(fontSize: 24, fontWeight: FontWeight.w500, color: fg),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            state == 'off' ? 'Tap to start ${modeNames[a.settings.mode]}.' : overallLine(a),
+            textAlign: TextAlign.center,
+            style: TextStyle(fontSize: 14, height: 1.4, color: fg.withValues(alpha: 0.8)),
+          ),
+          if (t != null && state != 'off') ...[
+            const SizedBox(height: 16),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+              decoration: BoxDecoration(color: fg.withValues(alpha: 0.07), borderRadius: BorderRadius.circular(14)),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                 children: [
-                  Text(
-                    head,
-                    style: TextStyle(fontSize: 22, fontWeight: FontWeight.w500, color: fg),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    state == 'off' ? 'Turn on Unblock or WARP below.' : line,
-                    style: TextStyle(fontSize: 14, color: fg.withValues(alpha: 0.85)),
-                  ),
+                  _HeroStat(Icons.south_rounded, '${dataSize(t['down'] ?? 0)}/s', fg),
+                  _HeroStat(Icons.north_rounded, '${dataSize(t['up'] ?? 0)}/s', fg),
+                  _HeroStat(Icons.schedule_rounded, onTime(t), fg),
                 ],
               ),
             ),
           ],
-        ),
+        ],
       ),
     );
   }
 }
 
+class _HeroStat extends StatelessWidget {
+  final IconData icon;
+  final String text;
+  final Color color;
+  const _HeroStat(this.icon, this.text, this.color);
+
+  @override
+  Widget build(BuildContext context) => Row(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      Icon(icon, size: 15, color: color.withValues(alpha: 0.7)),
+      const SizedBox(width: 5),
+      Text(
+        text,
+        style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w500, color: color),
+      ),
+    ],
+  );
+}
+
 class _Feature extends StatelessWidget {
   final IconData icon;
   final String title, state, line;
-  final bool value;
-  final ValueChanged<bool> onChanged;
   final VoidCallback onTap;
 
   const _Feature({
@@ -501,8 +603,6 @@ class _Feature extends StatelessWidget {
     required this.title,
     required this.state,
     required this.line,
-    required this.value,
-    required this.onChanged,
     required this.onTap,
   });
 
@@ -524,112 +624,8 @@ class _Feature extends StatelessWidget {
       ),
       title: title,
       subtitle: line,
-      trailing: Toggle(value, onChanged),
+      opens: true,
       onTap: onTap,
     );
   }
-}
-
-class _TreeRow extends StatelessWidget {
-  final int depth;
-  final bool last, selected, roomy;
-  final VoidCallback onTap;
-  final String? state, sub;
-  final String label;
-  final Widget? trailing;
-
-  const _TreeRow({
-    required this.depth,
-    required this.last,
-    required this.selected,
-    required this.onTap,
-    required this.label,
-    required this.roomy,
-    this.state,
-    this.sub,
-    this.trailing,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final p = Palette.of(context);
-    final h = roomy ? (sub != null ? 58.0 : 46.0) : 34.0;
-    return SizedBox(
-      height: h,
-      child: Material(
-        color: selected ? p.accent.withValues(alpha: 0.12) : Colors.transparent,
-        borderRadius: BorderRadius.circular(7),
-        child: InkWell(
-          borderRadius: BorderRadius.circular(7),
-          onTap: onTap,
-          child: Row(
-            children: [
-              if (depth > 0)
-                SizedBox(
-                  width: 26,
-                  height: h,
-                  child: CustomPaint(painter: _Branch(p.line, last)),
-                ),
-              SizedBox(width: depth > 0 ? 4 : 10),
-              if (state != null) ...[Dot(p.forState(state)), const SizedBox(width: 9)],
-              Expanded(
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      label,
-                      style: TextStyle(
-                        fontSize: roomy ? 15 : 13.5,
-                        fontWeight: depth == 0 && state != null ? FontWeight.w600 : FontWeight.w400,
-                        color: selected ? p.accent : p.text,
-                      ),
-                    ),
-                    if (sub != null)
-                      Text(
-                        sub!,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(fontSize: 12, color: p.muted),
-                      ),
-                  ],
-                ),
-              ),
-              ?trailing,
-              if (trailing == null && roomy) Icon(Icons.chevron_right, size: 18, color: p.muted),
-              const SizedBox(width: 2),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _Branch extends CustomPainter {
-  final Color color;
-  final bool last;
-  _Branch(this.color, this.last);
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final paint = Paint()
-      ..color = color
-      ..strokeWidth = 1.2
-      ..style = PaintingStyle.stroke;
-    const x = 14.0;
-    final mid = size.height / 2;
-    final path = Path()
-      ..moveTo(x, 0)
-      ..lineTo(x, last ? mid - 5 : size.height);
-    canvas.drawPath(path, paint);
-    final curve = Path()
-      ..moveTo(x, last ? mid - 5 : mid - 5)
-      ..quadraticBezierTo(x, mid, x + 5, mid)
-      ..lineTo(size.width, mid);
-    canvas.drawPath(curve, paint);
-  }
-
-  @override
-  bool shouldRepaint(_Branch old) => old.color != color || old.last != last;
 }

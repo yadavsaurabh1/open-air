@@ -106,12 +106,34 @@ class SettingsPage extends StatelessWidget {
               Row2(
                 title: 'Reinstall',
                 subtitle: 'Use after updating OpenAir if something misbehaves.',
-                trailing: OutlinedButton(onPressed: a.setUp, child: const Text('Reinstall')),
+                trailing: OutlinedButton(
+                  onPressed: a.busySetup ? null : a.reinstall,
+                  child: Text(a.busySetup ? 'Reinstalling…' : 'Reinstall'),
+                ),
               ),
               Row2(
                 title: 'Uninstall',
                 subtitle: 'Stops everything, restores network settings and removes the service.',
-                trailing: OutlinedButton(onPressed: a.removeService, child: const Text('Uninstall')),
+                trailing: OutlinedButton(
+                  onPressed: () async {
+                    final ok = await showDialog<bool>(
+                      context: context,
+                      builder: (c) => AlertDialog(
+                        title: const Text('Uninstall the background service?'),
+                        content: const Text(
+                          'Unblock and WARP stop and your network settings go back to how they were. '
+                          'OpenAir asks to install it again the next time you open it.',
+                        ),
+                        actions: [
+                          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancel')),
+                          FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Uninstall')),
+                        ],
+                      ),
+                    );
+                    if (ok == true) a.removeService();
+                  },
+                  child: const Text('Uninstall'),
+                ),
               ),
             ],
           ),

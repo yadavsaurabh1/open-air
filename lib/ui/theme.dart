@@ -19,7 +19,10 @@ import 'dart:io';
 import 'package:material_ui/material_ui.dart';
 
 /// The phone follows Material You; the desktop keeps its own quieter look.
-final bool phone = Platform.isAndroid;
+bool phone = Platform.isAndroid;
+
+/// What to draw with on top of the accent colour.
+Color onAccent(BuildContext context) => phone ? Theme.of(context).colorScheme.onPrimary : Colors.white;
 
 class Palette extends ThemeExtension<Palette> {
   final Color accent, sidebar, surface, card, line, text, muted, good, wait, bad, idle;
@@ -114,6 +117,9 @@ ThemeData buildTheme(Brightness b) {
     scaffoldBackgroundColor: p.surface,
     dividerColor: p.line,
     splashFactory: NoSplash.splashFactory,
+    hoverColor: p.text.withValues(alpha: 0.045),
+    highlightColor: p.text.withValues(alpha: 0.06),
+    focusColor: p.accent.withValues(alpha: 0.12),
     textTheme: text.copyWith(
       titleLarge: text.titleLarge?.copyWith(fontSize: 22, fontWeight: FontWeight.w600, letterSpacing: -0.2),
       titleMedium: text.titleMedium?.copyWith(fontSize: 14, fontWeight: FontWeight.w600),
@@ -145,7 +151,7 @@ ThemeData buildTheme(Brightness b) {
         foregroundColor: Colors.white,
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
-        textStyle: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
+        textStyle: text.labelLarge?.copyWith(fontSize: 13, fontWeight: FontWeight.w500),
       ),
     ),
     outlinedButtonTheme: OutlinedButtonThemeData(
@@ -154,13 +160,13 @@ ThemeData buildTheme(Brightness b) {
         side: BorderSide(color: p.line),
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
-        textStyle: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
+        textStyle: text.labelLarge?.copyWith(fontSize: 13, fontWeight: FontWeight.w500),
       ),
     ),
     textButtonTheme: TextButtonThemeData(
       style: TextButton.styleFrom(
         foregroundColor: p.accent,
-        textStyle: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
+        textStyle: text.labelLarge?.copyWith(fontSize: 13, fontWeight: FontWeight.w500),
       ),
     ),
     switchTheme: SwitchThemeData(

@@ -84,6 +84,9 @@ class AppState extends ChangeNotifier {
   Settings settings = Settings();
   Prefs prefs = Prefs();
   final log = <Map<String, dynamic>>[];
+
+  /// Download and upload speed over the last minute, for the graphs.
+  final speeds = <(double, double)>[];
   int _logSeq = 0;
   String? _engineStarted;
   bool _refreshing = false;
@@ -148,6 +151,15 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  /// From Settings, where a refusal (no password given) would otherwise go unseen.
+  Future<void> reinstall() async {
+    await setUp();
+    if (phase != Phase.ready) return;
+    final failed = problem;
+    problem = null;
+    say(failed ?? 'Background service reinstalled');
+  }
+
   Future<void> removeService() async {
     _timer?.cancel();
     try {
@@ -195,6 +207,11 @@ class AppState extends ChangeNotifier {
         _engineStarted = started;
       }
       if (_pending == 0) settings = Settings.fromJson(Map<String, dynamic>.from(s['settings']));
+      final t = s['traffic'] as Map?;
+      if (t != null && windowVisible) {
+        speeds.add(((t['down'] as num? ?? 0).toDouble(), (t['up'] as num? ?? 0).toDouble()));
+        if (speeds.length > 60) speeds.removeAt(0);
+      }
       if (windowVisible) {
         final lines = await c.get('/log?since=$_logSeq') as List;
         for (final l in lines) {
@@ -292,8 +309,12 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  bool checking = false;
+
   Future<void> checkForUpdate() async {
-    if (!updatesItself) return;
+    if (!updatesItself || checking) return;
+    checking = true;
+    notifyListeners();
     try {
       await _client!.post('/update/check', null, const Duration(seconds: 20));
       await _refresh();
@@ -305,6 +326,9 @@ class AppState extends ChangeNotifier {
       }
     } catch (e) {
       say('$e');
+    } finally {
+      checking = false;
+      notifyListeners();
     }
   }
 
@@ -363,8 +387,9 @@ class AppState extends ChangeNotifier {
   Future<void> change(void Function(Settings s) edit) async {
     final next = settings.copy();
     edit(next);
-    final firstWarp =
-        !settings.warp.enabled && next.warp.enabled && next.warp.protocol != 'masque' && warp['account'] == null;
+    final noAccount = next.warp.protocol != 'masque' && warp['account'] == null;
+    final firstWarp = !settings.warp.enabled && next.warp.enabled && noAccount;
+    final firstBackup = next.unblock.enabled && next.mode == 'backup' && !_backup(settings) && noAccount;
     settings = next;
     _pending++;
     notifyListeners();
@@ -376,11 +401,11 @@ class AppState extends ChangeNotifier {
       _pending--;
       notifyListeners();
     }
-    if (firstWarp) {
-      accountWanted.value++;
-      await register();
-    }
+    if (firstWarp) accountWanted.value++;
+    if (firstWarp || firstBackup) await register();
   }
+
+  static bool _backup(Settings s) => s.unblock.enabled && s.mode == 'backup';
 
   /// Gets a WARP account from Cloudflare; WARP connects by itself once there is one.
   Future<void> register({bool exit = false}) async {
@@ -431,10 +456,7 @@ class AppState extends ChangeNotifier {
   Future<void> quit() async {
     _timer?.cancel();
     if (prefs.turnOffOnQuit && _client != null) {
-      await change((s) {
-        s.unblock.enabled = false;
-        s.warp.enabled = false;
-      }).timeout(const Duration(seconds: 8), onTimeout: () {});
+      await change((s) => s.connect(false)).timeout(const Duration(seconds: 8), onTimeout: () {});
     }
     await host.stop();
   }

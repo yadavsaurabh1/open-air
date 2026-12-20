@@ -18,10 +18,20 @@ import 'package:material_ui/material_ui.dart';
 import 'package:openair_engine/openair_engine.dart';
 
 import '../../core/app_state.dart';
+import '../status.dart';
+import '../theme.dart';
 import '../widgets.dart';
+import 'warp.dart';
 
-class WarpServersPage extends StatelessWidget {
+class WarpServersPage extends StatefulWidget {
   const WarpServersPage({super.key});
+
+  @override
+  State<WarpServersPage> createState() => _WarpServersPageState();
+}
+
+class _WarpServersPageState extends State<WarpServersPage> {
+  bool _wasScanning = false;
 
   @override
   Widget build(BuildContext context) {
@@ -29,6 +39,13 @@ class WarpServersPage extends StatelessWidget {
     final w = a.settings.warp;
     final scanning = a.warp['scanning'] == true;
     final results = [for (final r in (a.warp['scan'] as List? ?? const [])) Map<String, dynamic>.from(r)];
+    if (_wasScanning && !scanning) {
+      final n = results.length;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) showToast(context, n == 0 ? 'Scan finished. No server answered.' : 'Scan finished. $n answered.');
+      });
+    }
+    _wasScanning = scanning;
     final auto = w.endpoint == 'auto';
     final hasAccount = a.warp['account'] != null && w.protocol != 'masque';
     return PageBody(
@@ -41,6 +58,7 @@ class WarpServersPage extends StatelessWidget {
           const Note(
             'These are WireGuard servers, for AmneziaWG and WireGuard. MASQUE always uses its one address.',
           ),
+        const WarpStatus(),
         Section(
           title: 'Which server',
           children: [
@@ -107,7 +125,11 @@ class WarpServersPage extends StatelessWidget {
             ),
             Row2(
               title: scanning ? 'Scanning… ${results.length} answered so far' : 'Scan now',
-              subtitle: 'WARP pauses during a scan and comes back after.',
+              subtitle: !hasAccount
+                  ? 'Needs a WARP account first. Get one on the Account page.'
+                  : !a.online
+                  ? 'Needs a network connection.'
+                  : 'WARP pauses during a scan and comes back after.',
               trailing: Wrap(
                 spacing: 8,
                 children: scanning
@@ -133,10 +155,19 @@ class WarpServersPage extends StatelessWidget {
               for (final r in results)
                 _Result(
                   r,
-                  onUse: () => a.change((s) {
-                    s.warp.endpoint = r['endpoint'];
-                    if (r['noise'] != null) s.warp.disguise = r['noise'];
-                  }),
+                  state: !auto && w.endpoint == r['endpoint'] ? warpState(a) : null,
+                  onUse: () {
+                    a.change((s) {
+                      s.warp.endpoint = r['endpoint'];
+                      if (r['noise'] != null) s.warp.disguise = r['noise'];
+                    });
+                    showToast(
+                      context,
+                      warpState(a) == 'off'
+                          ? 'Saved. WARP uses ${r['endpoint']} the next time it connects.'
+                          : 'Switching WARP to ${r['endpoint']}…',
+                    );
+                  },
                 ),
             ],
           ),
@@ -148,7 +179,10 @@ class WarpServersPage extends StatelessWidget {
 class _Result extends StatelessWidget {
   final Map<String, dynamic> r;
   final VoidCallback onUse;
-  const _Result(this.r, {required this.onUse});
+
+  /// WARP's state when this is the server picked; null for the others.
+  final String? state;
+  const _Result(this.r, {required this.onUse, this.state});
 
   @override
   Widget build(BuildContext context) {
@@ -160,7 +194,17 @@ class _Result extends StatelessWidget {
     return Row2(
       title: place,
       subtitle: '${r['endpoint']} · $disguise · handshake ${r['handshakeMs']} ms',
-      trailing: TextButton(onPressed: onUse, child: const Text('Use')),
+      trailing: state == null
+          ? TextButton(onPressed: onUse, child: const Text('Use'))
+          : Pill(
+              switch (state) {
+                'on' => 'In use',
+                'connecting' || 'starting' => 'Connecting',
+                'off' => 'Picked',
+                _ => 'Not connecting',
+              },
+              Palette.of(context).forState(state == 'off' ? null : state),
+            ),
     );
   }
 }

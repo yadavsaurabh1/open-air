@@ -61,9 +61,11 @@ static struct {
     int debug;
     unsigned short ports[128];
     int nports;
+    int allPorts;  // every port counts as watched (private addresses are still left alone)
     int badSum;    // decoy flaws, so a decoy that reaches the server is dropped there
     int oldSeq;
-} opt = {4, 3, 0, 1, 1, 0, 0, {0}, 0, 0, 0};
+    int other;     // also disguise the first data of a connection that is neither TLS nor HTTP
+} opt = {4, 3, 0, 1, 1, 0, 0, {0}, 0, 0, 0, 0, 0};
 
 static void trace(int level, const char *fmt, ...) {
     if (opt.debug < level) return;
@@ -76,6 +78,18 @@ static void trace(int level, const char *fmt, ...) {
 }
 
 // The options both builds share. Returns how many arguments it used at argv[i], 0 if none.
+// IPv4 ranges whose UDP is left as it is: WARP's own servers, which get WARP's own disguise.
+static struct {
+    uint32_t net, mask;
+} udpSkip[64];
+static int nUdpSkip;
+
+MAYBE_UNUSED static int udpSkipped(uint32_t dst) {
+    for (int i = 0; i < nUdpSkip; i++)
+        if ((dst & udpSkip[i].mask) == udpSkip[i].net) return 1;
+    return 0;
+}
+
 static int commonOption(int i, int argc, char **argv) {
     const char *a = argv[i];
     int more = i + 1 < argc;
@@ -92,6 +106,21 @@ static int commonOption(int i, int argc, char **argv) {
         opt.oldSeq = strstr(argv[i + 1], "seq") != NULL;
     } else if (!strcmp(a, "--port") && more) {
         if (opt.nports < (int)(sizeof(opt.ports) / sizeof(opt.ports[0]))) opt.ports[opt.nports++] = (unsigned short)atoi(argv[i + 1]);
+    } else if (!strcmp(a, "--all-ports")) {
+        opt.allPorts = 1;
+        return 1;
+    } else if (!strcmp(a, "--udp-skip") && i + 1 < argc) {
+        unsigned b[4], bits = 32;
+        if (sscanf(argv[i + 1], "%u.%u.%u.%u/%u", &b[0], &b[1], &b[2], &b[3], &bits) >= 4 && b[0] < 256 && b[1] < 256 &&
+            b[2] < 256 && b[3] < 256 && bits >= 1 && bits <= 32 && nUdpSkip < 64) {
+            udpSkip[nUdpSkip].mask = 0xFFFFFFFFu << (32 - bits);
+            udpSkip[nUdpSkip].net = ((b[0] << 24) | (b[1] << 16) | (b[2] << 8) | b[3]) & udpSkip[nUdpSkip].mask;
+            nUdpSkip++;
+        }
+        return 2;
+    } else if (!strcmp(a, "--other-decoy")) {
+        opt.other = 1;
+        return 1;
     } else if (!strcmp(a, "--passthru")) {
         opt.passthru = 1;
         return 1;
@@ -108,10 +137,11 @@ static int commonOption(int i, int argc, char **argv) {
 }
 
 static void defaultPorts(void) {
-    if (opt.nports == 0) opt.ports[opt.nports++] = 443;
+    if (opt.nports == 0 && !opt.allPorts) opt.ports[opt.nports++] = 443;
 }
 
 static int watched(unsigned short port) {
+    if (opt.allPorts) return 1;
     for (int i = 0; i < opt.nports; i++) {
         if (opt.ports[i] == port) return 1;
     }
@@ -248,6 +278,21 @@ static int swapName(unsigned char *d, unsigned len) {
     return 0;
 }
 
+// Local and campus addresses never cross the filter, and a decoy could reach a server that close.
+static int privateV4(uint32_t a) {
+    return (a >> 24) == 10 || (a >> 24) == 127 || (a >> 20) == 0xAC1 || (a >> 16) == 0xC0A8 ||
+           (a >> 16) == 0xA9FE || (a >> 22) == 401 || (a >> 28) >= 14; // 100.64.0.0/10, multicast and up
+}
+MAYBE_UNUSED static int privateV6(const unsigned char *a) {
+    static const unsigned char loop[16] = {[15] = 1};
+    return (a[0] & 0xFE) == 0xFC || (a[0] == 0xFE && (a[1] & 0xC0) == 0x80) || a[0] == 0xFF || !memcmp(a, loop, 16);
+}
+
+static int privateDst(const unsigned char *p, const Packet *k) {
+    if (!k->v6) return privateV4(getBE32(p + 16));
+    return privateV6(p + 24);
+}
+
 // A packet in buf carrying payload [from, to) of the original, its sequence number moved on by `from`.
 static unsigned segment(unsigned char *buf, const unsigned char *packet, const Packet *k, unsigned from, unsigned to) {
     unsigned len = k->headerLen + (to - from);
@@ -267,6 +312,7 @@ MAYBE_UNUSED static int desync(unsigned char *packet, unsigned len, Emit emit, v
     static unsigned char fake[MAXPACKET], seg1[MAXPACKET], seg2[MAXPACKET];
     Packet k;
     if (opt.passthru || !parseTcp(packet, len, &k) || k.dataLen == 0 || !watched(k.dstPort)) return 0;
+    if (privateDst(packet, &k)) return 0;
     const unsigned char *data = packet + k.headerLen;
     if (!isClientHello(data, k.dataLen)) return 0;
     trace(2, "ClientHello to port %u, %u bytes", k.dstPort, k.dataLen);
@@ -300,6 +346,89 @@ MAYBE_UNUSED static int desync(unsigned char *packet, unsigned len, Emit emit, v
         emit(ctx, "seg2", seg2, b, &k);
     }
     return 1;
+}
+
+// What goes ahead of a connection that is neither TLS nor HTTP, such as a game's own protocol. A
+// filter that can't name such a connection keeps reading it and may starve it once it knows the
+// game (BGMI's port 17500 got one answer, then nothing). One that opens like SSH is left alone.
+static const char otherOpener[] = "SSH-2.0-OpenSSH_9.6\r\n";
+
+static int isHttpRequest(const unsigned char *d, unsigned n) {
+    static const char *verbs[] = {"GET ", "POST ", "HEAD ", "PUT ", "DELETE ", "OPTIONS ", "PATCH ", "CONNECT "};
+    for (unsigned i = 0; i < sizeof(verbs) / sizeof(*verbs); i++) {
+        unsigned v = (unsigned)strlen(verbs[i]);
+        if (n >= v && !memcmp(d, verbs[i], v)) return 1;
+    }
+    return 0;
+}
+
+// First data shorter than this goes out with no decoy. The campus filter was tried with every
+// length: a decoy that is only the opener, whole or cut short, makes it hold the connection until
+// the app gives up, and one with at least a zero byte after the opener never did.
+#define OTHER_MIN ((unsigned)sizeof(otherOpener))
+
+// The decoy's payload for `n` bytes of real first data: the opener, then zeros. It is as long as
+// the real data so both cover the same sequence numbers.
+MAYBE_UNUSED static void otherPayload(unsigned char *out, unsigned n) {
+    memset(out, 0, n);
+    memcpy(out, otherOpener, sizeof(otherOpener) - 1);
+}
+
+// Connections whose first data hasn't gone out yet, noted at their SYN with the sequence number
+// that data will carry. A slot taken by another connection only costs that one its decoy.
+static struct {
+    uint32_t dst, seq;
+    uint16_t dport, sport;
+} tcpPending[1024];
+
+static unsigned tcpSlot(uint32_t dst, uint16_t dport, uint16_t sport) {
+    return (dst ^ (dst >> 15) ^ ((unsigned)dport << 7) ^ sport) % 1024;
+}
+
+// With --other-decoy, for the first data of a connection that is neither TLS nor HTTP: emit the
+// decoy. Always returns 0: the caller sends the original after it, unchanged. It must see each
+// connection's SYN to know which data comes first.
+MAYBE_UNUSED static int desyncOther(unsigned char *packet, unsigned len, Emit emit, void *ctx) {
+    static unsigned char fake[MAXPACKET];
+    Packet k;
+    if (!opt.other || opt.passthru || !opt.decoy || !parseTcp(packet, len, &k) || privateDst(packet, &k)) return 0;
+    if (k.dstPort == 80 || k.dstPort == 443) return 0;
+    const unsigned char *t = packet + k.tcpOff;
+    uint32_t dst = getBE32(packet + (k.v6 ? 36 : 16)), seq = getBE32(t + 4);
+    uint16_t sport = getBE16(t), flags = t[13];
+    unsigned i = tcpSlot(dst, k.dstPort, sport);
+    if ((flags & 0x12) == 0x02) { // SYN without ACK: ours, starting a connection
+        tcpPending[i].dst = dst;
+        tcpPending[i].dport = k.dstPort;
+        tcpPending[i].sport = sport;
+        tcpPending[i].seq = seq + 1;
+        return 0;
+    }
+    if (k.dataLen == 0 || tcpPending[i].dst != dst || tcpPending[i].dport != k.dstPort || tcpPending[i].sport != sport ||
+        tcpPending[i].seq != seq)
+        return 0;
+    tcpPending[i].dst = 0;
+    const unsigned char *data = packet + k.headerLen;
+    if (k.dataLen < OTHER_MIN || isClientHello(data, k.dataLen) || isHttpRequest(data, k.dataLen)) return 0;
+    trace(2, "first data to port %u, %u bytes: opener ahead of it", k.dstPort, k.dataLen);
+    memcpy(fake, packet, k.headerLen);
+    otherPayload(fake + k.headerLen, k.dataLen);
+    fake[k.v6 ? 7 : 8] = (unsigned char)opt.ttl;
+    finish(fake, &k, k.len);
+    emit(ctx, "decoy", fake, k.len, &k);
+    return 0;
+}
+
+// Games over UDP. The filter lets an unknown UDP flow have four answers, then drops it. Ahead of a
+// new flow go two STUN binding requests with the decoy TTL: the filter files the flow as STUN and
+// lets it run, and the requests die before the game server. A SIP INVITE did the same, but the
+// firewall allows about twenty of those a minute to one address and then drops every such flow.
+#define STUN_LEN 20
+#define UDP_DECOYS 2
+MAYBE_UNUSED static void stunRequest(unsigned char m[STUN_LEN]) {
+    static const unsigned char head[8] = {0, 1, 0, 0, 0x21, 0x12, 0xa4, 0x42};
+    memcpy(m, head, 8);
+    for (int i = 8; i < STUN_LEN; i++) m[i] = (unsigned char)rand();
 }
 
 #endif

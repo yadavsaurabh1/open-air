@@ -26,10 +26,21 @@ class Doh {
     'quad9': ['https://9.9.9.9:5053/dns-query'],
   };
 
-  final HttpClient _http = HttpClient()
+  HttpClient _http = _client();
+  DateTime _fresh = DateTime.now();
+
+  static HttpClient _client() => HttpClient()
     ..connectionTimeout = const Duration(seconds: 5)
     ..idleTimeout = const Duration(seconds: 60)
     ..maxConnectionsPerHost = 8;
+
+  /// Drop every open connection to the resolvers. After a network drop they can be dead without
+  /// saying so, and each query that reuses one waits out its timeout.
+  void reset() {
+    _http.close(force: true);
+    _http = _client();
+    _fresh = DateTime.now();
+  }
 
   List<String> urls;
   Doh(this.urls);
@@ -94,6 +105,16 @@ class Doh {
   }
 
   Future<(Uint8List, String)> _ask(Uint8List query, String url) async {
+    final asked = DateTime.now();
+    try {
+      return await _send(query, url);
+    } on TimeoutException {
+      if (asked.isAfter(_fresh)) reset();
+      rethrow;
+    }
+  }
+
+  Future<(Uint8List, String)> _send(Uint8List query, String url) async {
     final req = await _http.postUrl(Uri.parse(url)).timeout(const Duration(seconds: 5));
     req.headers.set('content-type', 'application/dns-message');
     req.headers.set('accept', 'application/dns-message');

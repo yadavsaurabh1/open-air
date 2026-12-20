@@ -23,8 +23,8 @@
 // of being dropped. It removes the rule on SIGTERM/SIGINT, and with --watch-stdin when its input
 // closes (the engine holds that pipe, so the rule goes when the engine does).
 //
-// Usage: openair-divert [--ttl N] [--split N] [--fake copy|clean|sni] [--port P ...] [--queue N]
-//                       [--watch-stdin] [--debug 0|1|2]
+// Usage: openair-divert [--ttl N] [--split N] [--fake copy|clean|sni] [--port P ... | --all-ports] [--queue N]
+//                       [--other-decoy] [--udp-port LO-HI ...] [--udp-junk N] [--watch-stdin] [--debug 0|1|2]
 // Needs root (the engine starts it through pkexec, or directly when it runs as root itself).
 
 #define _GNU_SOURCE
@@ -40,6 +40,7 @@
 #include <signal.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 #include "desync.h"
 
@@ -48,6 +49,10 @@
 #define CHAIN "OPENAIR_DIVERT"
 
 static int g_queue = 3313;
+static struct {
+    unsigned lo, hi;
+} g_udp[16];
+static int g_nUdp = 0, g_udpJunk = 0;
 static int g_watchStdin = 0;
 static int g_nl = -1, g_raw4 = -1, g_raw6 = -1;
 static unsigned g_nlSeq = 0;
@@ -145,21 +150,40 @@ static void rulesDown(void) {
     }
 }
 
-static int nftUp(void) {
-    char ports[1024], script[2048], mark[16], queue[16];
+#define PRIVATE4 "10.0.0.0/8,127.0.0.0/8,172.16.0.0/12,192.168.0.0/16,169.254.0.0/16,100.64.0.0/10,224.0.0.0/3"
+#define PRIVATE6 "fc00::/7,fe80::/10,ff00::/8,::1/128"
+
+// The rule lines for the first packet of each new UDP flow to a --udp-port range.
+static void nftUdp(char *out, size_t size, const char *queue) {
+    size_t n = 0;
+    out[0] = 0;
+    for (int i = 0; i < g_nUdp && n < size; i++) {
+        n += (size_t)snprintf(out + n, size - n, "    udp dport %u-%u ct original packets 1 queue num %s bypass\n", g_udp[i].lo,
+                              g_udp[i].hi, queue);
+    }
+}
+
+static int nftUp(int withUdp) {
+    char ports[1024], match[1100], script[4096], mark[16], queue[16], udp[1536] = "";
     portList(ports, sizeof(ports), "-", ", ", 0, 0);
+    if (opt.allPorts) snprintf(match, sizeof(match), "meta l4proto tcp");
+    else snprintf(match, sizeof(match), "tcp dport { %s }", ports);
     snprintf(mark, sizeof(mark), "0x%x", MARK);
     snprintf(queue, sizeof(queue), "%d", g_queue);
+    if (withUdp) nftUdp(udp, sizeof(udp), queue);
     snprintf(script, sizeof(script),
              "table inet " TABLE " {\n"
              "  chain post {\n"
              "    type filter hook postrouting priority mangle; policy accept;\n"
              "    meta oiftype != ether return\n"
              "    meta mark & %s == %s return\n"
-             "    tcp dport { %s } ct original packets 1-6 queue num %s bypass\n"
+             "    ip daddr { " PRIVATE4 " } return\n"
+             "    ip6 daddr { " PRIVATE6 " } return\n"
+             "    %s ct original packets 1-6 queue num %s bypass\n"
+             "%s"
              "  }\n"
              "}\n",
-             mark, mark, ports, queue);
+             mark, mark, match, queue, udp);
     trace(1, "nft:\n%s", script);
     char *argv[] = {"nft", "-f", "-", NULL};
     return run(argv, script) == 0;
@@ -179,7 +203,16 @@ static int iptablesUp(const char *tool) {
     }
     char *own[] = {(char *)tool, "-w", "-t", "mangle", "-A", CHAIN, "-m", "mark", "--mark", mark, "-j", "RETURN", NULL};
     if (run(own, NULL) != 0) return 0;
-    for (int at = 0; at < opt.nports;) {
+    char *local[] = {(char *)tool, "-w", "-t", "mangle", "-A", CHAIN, "-d", strcmp(tool, "ip6tables") ? PRIVATE4 : PRIVATE6,
+                     "-j", "RETURN", NULL};
+    if (run(local, NULL) != 0) return 0;
+    if (opt.allPorts) {
+        char *rule[] = {(char *)tool, "-w", "-t", "mangle", "-A", CHAIN, "-p", "tcp",
+                        "-m", "connbytes", "--connbytes", "1:6", "--connbytes-dir", "original", "--connbytes-mode", "packets",
+                        "-j", "NFQUEUE", "--queue-num", queue, "--queue-bypass", NULL};
+        if (run(rule, NULL) != 0) return 0;
+    }
+    for (int at = 0; !opt.allPorts && at < opt.nports;) {
         char ports[256];
         at = portList(ports, sizeof(ports), ":", ",", at, 15);
         char *rule[] = {(char *)tool, "-w", "-t", "mangle", "-A", CHAIN, "-p", "tcp", "-m", "multiport", "--dports", ports,
@@ -187,15 +220,31 @@ static int iptablesUp(const char *tool) {
                         "-j", "NFQUEUE", "--queue-num", queue, "--queue-bypass", NULL};
         if (run(rule, NULL) != 0) return 0;
     }
+    for (int i = 0; i < g_nUdp && strcmp(tool, "ip6tables"); i++) {
+        char range[32];
+        snprintf(range, sizeof(range), "%u:%u", g_udp[i].lo, g_udp[i].hi);
+        char *rule[] = {(char *)tool, "-w", "-t", "mangle", "-A", CHAIN, "-p", "udp", "--dport", range,
+                        "-m", "connbytes", "--connbytes", "1:1", "--connbytes-dir", "original", "--connbytes-mode", "packets",
+                        "-j", "NFQUEUE", "--queue-num", queue, "--queue-bypass", NULL};
+        if (run(rule, NULL) != 0) trace(1, "%s did not take the UDP rule: games over UDP get no disguise", tool);
+    }
     char *hook[] = {(char *)tool, "-w", "-t", "mangle", "-I", "POSTROUTING", "-j", CHAIN, NULL};
     return run(hook, NULL) == 0;
 }
 
 static int rulesUp(void) {
     rulesDown();
-    if (nftUp()) {
+    if (nftUp(1)) {
         g_useNft = 1;
         return 1;
+    }
+    if (g_nUdp) {
+        rulesDown();
+        if (nftUp(0)) {
+            trace(1, "nft did not take the UDP rule: games over UDP get no disguise");
+            g_useNft = 1;
+            return 1;
+        }
     }
     trace(1, "nft did not take the rule, trying iptables");
     rulesDown();
@@ -319,6 +368,40 @@ static void emit(void *ctx, const char *what, unsigned char *packet, unsigned le
 
 // ---------------------------------------------------------------- main loop
 
+// One junk datagram ahead of a UDP flow: the flow's own IPv4 and UDP headers, another body, the
+// decoy TTL. A UDP checksum of zero means "none" on IPv4.
+static void sendJunk(const unsigned char *packet, unsigned hdr, const void *body, unsigned n) {
+    static unsigned char junk[MAXPACKET];
+    unsigned ihl = hdr - 8, total = hdr + n;
+    if (total > sizeof(junk)) return;
+    memcpy(junk, packet, hdr);
+    memcpy(junk + hdr, body, n);
+    putBE16(junk + 2, (uint16_t)total);
+    junk[8] = (unsigned char)opt.ttl;
+    junk[10] = junk[11] = 0;
+    putBE16(junk + 10, fold(sum16(junk, ihl, 0)));
+    putBE16(junk + ihl + 4, (uint16_t)(n + 8));
+    junk[ihl + 6] = junk[ihl + 7] = 0;
+    struct sockaddr_in to = {.sin_family = AF_INET};
+    memcpy(&to.sin_addr, junk + 16, 4);
+    if (sendto(g_raw4, junk, total, 0, (struct sockaddr *)&to, sizeof(to)) != (ssize_t)total) trace(1, "send junk failed: %s", strerror(errno));
+}
+
+// The first packet of a new UDP flow (the firewall rule sends up only that one): decoys go ahead
+// of it, then it goes out as it is. IPv4 only, and not fragments.
+static void udpDisguise(const unsigned char *p, unsigned len) {
+    if (opt.passthru || g_udpJunk < 0 || len < 28 || (p[0] >> 4) != 4 || p[9] != 17 || (getBE16(p + 6) & 0x3FFF) != 0) return;
+    unsigned ihl = (p[0] & 15u) * 4;
+    if (ihl < 20 || len < ihl + 8 || privateV4(getBE32(p + 16)) || udpSkipped(getBE32(p + 16))) return;
+    unsigned hdr = ihl + 8;
+    trace(1, "new udp flow to port %u, disguised", getBE16(p + ihl + 2));
+    for (int i = 0; i < UDP_DECOYS; i++) {
+        unsigned char m[STUN_LEN];
+        stunRequest(m);
+        sendJunk(p, hdr, m, sizeof(m));
+    }
+}
+
 static void handle(struct nlmsghdr *h) {
     int left = (int)h->nlmsg_len - (int)NLMSG_SPACE(sizeof(struct nfgenmsg));
     struct nlattr *a = (struct nlattr *)((unsigned char *)NLMSG_DATA(h) + NLMSG_ALIGN(sizeof(struct nfgenmsg)));
@@ -343,6 +426,10 @@ static void handle(struct nlmsghdr *h) {
     }
     if (!haveId) return;
     int replaced = payload && desync(payload, plen, emit, NULL);
+    if (payload && !replaced) {
+        desyncOther(payload, plen, emit, NULL);
+        udpDisguise(payload, plen);
+    }
     verdict(id, replaced ? NF_DROP : NF_ACCEPT);
 }
 
@@ -351,6 +438,17 @@ int main(int argc, char **argv) {
         int used = commonOption(i, argc, argv);
         if (!used && !strcmp(argv[i], "--queue") && i + 1 < argc) {
             g_queue = atoi(argv[i + 1]);
+            used = 2;
+        } else if (!used && !strcmp(argv[i], "--udp-port") && i + 1 < argc) {
+            char *end;
+            unsigned long lo = strtoul(argv[i + 1], &end, 10), hi = *end == '-' ? strtoul(end + 1, NULL, 10) : lo;
+            if (lo && hi >= lo && hi <= 65535 && g_nUdp < 16) {
+                g_udp[g_nUdp].lo = (unsigned)lo;
+                g_udp[g_nUdp++].hi = (unsigned)hi;
+            }
+            used = 2;
+        } else if (!used && !strcmp(argv[i], "--udp-junk") && i + 1 < argc) {
+            g_udpJunk = atoi(argv[i + 1]);
             used = 2;
         } else if (!used && !strcmp(argv[i], "--watch-stdin")) {
             g_watchStdin = 1;

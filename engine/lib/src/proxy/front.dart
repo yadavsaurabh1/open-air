@@ -16,7 +16,6 @@
 
 import 'dart:io';
 
-import '../settings.dart';
 import '../traffic.dart';
 import '../warp/xray.dart' show privateRanges, vpnDnsOutbound, vpnDnsRule;
 
@@ -28,12 +27,18 @@ import '../warp/xray.dart' show privateRanges, vpnDnsOutbound, vpnDnsRule;
 /// proxy. TCP goes to the split proxy; UDP, local networks, the split proxy's own connections and
 /// [exclude]d apps go straight out on the real interface.
 ///
-/// Only the ports the filter reads go through the split proxy, as openair-divert does on Windows:
-/// ByeDPI's tricks are made for web and game servers and can upset other protocols.
+/// [udpPort] (Android): OpenAir's relay, which sends UDP out itself so it can disguise each new flow
+/// the way a filter that drops games part way needs.
+///
+/// Every TCP port goes through the split proxy. The filter reads more than the web ports (BGMI's
+/// login on 17500 got its block page), and a port list meant chasing each app. Local and campus
+/// addresses go straight out: they don't cross the filter, and a decoy could reach a server that
+/// close.
 Map<String, dynamic> frontConfig({
   required int port,
   required int? dnsPort,
   int? proxyPort,
+  int? udpPort,
   bool tun = false,
   int mtu = 1500,
   List<String> exclude = const [],
@@ -95,6 +100,16 @@ Map<String, dynamic> frontConfig({
             ],
           },
         },
+      if (udpPort != null)
+        {
+          'tag': 'udp',
+          'protocol': 'socks',
+          'settings': {
+            'servers': [
+              {'address': '127.0.0.1', 'port': udpPort},
+            ],
+          },
+        },
       if (android) vpnDnsOutbound,
     ],
     'routing': {
@@ -106,19 +121,18 @@ Map<String, dynamic> frontConfig({
             'ip': privateRanges,
             'outboundTag': 'direct',
           },
-          {
-            'inboundTag': ['tun'],
-            'process': ['ciadpi', 'openair-engine', ...exclude],
-            'outboundTag': 'direct',
-          },
+          // Xray can't tell which program a connection belongs to on macOS, and says so every time
+          if (!Platform.isMacOS)
+            {
+              'inboundTag': ['tun'],
+              'process': ['ciadpi', 'openair-engine', ...exclude],
+              'outboundTag': 'direct',
+            },
         ],
-        {
-          'network': 'tcp',
-          'port': [80, ...divertPorts].join(','),
-          'outboundTag': 'out',
-        },
-        {'network': 'tcp', 'outboundTag': 'direct'},
-        {'type': 'field', 'network': 'udp', 'outboundTag': 'direct'},
+        {'network': 'tcp', 'ip': privateRanges, 'outboundTag': 'direct'},
+        {'network': 'tcp', 'outboundTag': 'out'},
+        if (udpPort != null) {'network': 'udp', 'ip': privateRanges, 'outboundTag': 'direct'},
+        {'type': 'field', 'network': 'udp', 'outboundTag': udpPort != null ? 'udp' : 'direct'},
       ],
     },
   };

@@ -23,6 +23,9 @@ import 'package:material_ui/material_ui.dart';
 import '../core/app_state.dart';
 import 'theme.dart';
 
+const sidebarWidth = 244.0;
+const pageWidth = 880.0;
+
 class PageBody extends StatelessWidget {
   final String title;
   final String? lead;
@@ -40,8 +43,9 @@ class PageBody extends StatelessWidget {
     final lost = app.phase == Phase.ready && (app.problem?.startsWith('Lost the engine') ?? false)
         ? 'OpenAir lost touch with its engine, so what this page shows may be out of date. It keeps trying.'
         : null;
+    final side = wide ? max(36.0, (MediaQuery.sizeOf(context).width - sidebarWidth - pageWidth) / 2) : 16.0;
     return ListView(
-      padding: EdgeInsets.fromLTRB(wide ? 32 : 16, wide ? 28 : 4, wide ? 32 : 16, 40),
+      padding: EdgeInsets.fromLTRB(side, wide ? 30 : 4, side, 40),
       children: [
         if (wide)
           Row(
@@ -144,14 +148,14 @@ class Section extends StatelessWidget {
                 style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: p.muted),
               ),
             ),
-          Container(
-            decoration: BoxDecoration(
-              color: p.card,
-              borderRadius: BorderRadius.circular(9),
-              border: Border.all(color: p.line),
+          Material(
+            color: p.card,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(10),
+              side: BorderSide(color: p.line),
             ),
             clipBehavior: Clip.antiAlias,
-            child: Column(children: rows),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: rows),
           ),
           if (footer != null)
             Padding(
@@ -212,7 +216,19 @@ class Row2 extends StatelessWidget {
   final VoidCallback? onTap;
   final Widget? leading;
 
-  const Row2({super.key, required this.title, this.subtitle, this.trailing, this.below, this.onTap, this.leading});
+  /// Tapping goes to another page, so the row gets an arrow after whatever else is on its right.
+  final bool opens;
+
+  const Row2({
+    super.key,
+    required this.title,
+    this.subtitle,
+    this.trailing,
+    this.below,
+    this.onTap,
+    this.leading,
+    this.opens = false,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -244,6 +260,11 @@ class Row2 extends StatelessWidget {
         ),
       ],
     );
+    final end = !opens
+        ? trailing
+        : trailing == null
+        ? const Chevron()
+        : Row(mainAxisSize: MainAxisSize.min, children: [trailing!, SizedBox(width: phone ? 8 : 4), const Chevron()]);
     final body = Padding(
       padding: phone
           ? const EdgeInsets.symmetric(horizontal: 16, vertical: 14)
@@ -251,7 +272,7 @@ class Row2 extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          trailing == null ? label : _Pair(children: [label, trailing!]),
+          end == null ? label : _Pair(children: [label, end]),
           if (below != null) Padding(padding: const EdgeInsets.only(top: 10), child: below),
         ],
       ),
@@ -550,6 +571,35 @@ class Dot extends StatelessWidget {
   );
 }
 
+/// The first row of a feature's page: what state it is in, in a word and a line.
+class StatusRow extends StatelessWidget {
+  final IconData icon;
+  final String state, line;
+  final Widget? trailing;
+  const StatusRow(this.icon, this.state, this.line, {super.key, this.trailing});
+
+  @override
+  Widget build(BuildContext context) {
+    final p = Palette.of(context);
+    final word = stateWord(state);
+    return Row2(
+      leading: Badge2(icon, color: state == 'off' ? p.muted : p.forState(state), size: phone ? 44 : 36),
+      title: word,
+      subtitle: line == word ? null : line,
+      trailing: trailing,
+    );
+  }
+}
+
+String stateWord(String state) => switch (state) {
+  'on' => 'On',
+  'starting' || 'connecting' => 'Starting',
+  'failed' => 'Problem',
+  'needs-account' => 'Needs an account',
+  'waiting' => 'Waiting',
+  _ => 'Off',
+};
+
 class StatusLine extends StatelessWidget {
   final String state;
   final String text;
@@ -612,4 +662,129 @@ void showToast(BuildContext context, String message) {
   ScaffoldMessenger.of(context)
     ..hideCurrentSnackBar()
     ..showSnackBar(SnackBar(content: Text(message), width: wide ? 460 : null, duration: const Duration(seconds: 5)));
+}
+
+/// A card that is a button: it lights up under the pointer and when chosen.
+class Tile extends StatefulWidget {
+  final Widget child;
+  final VoidCallback? onTap;
+  final bool selected;
+  final EdgeInsets padding;
+  const Tile({super.key, required this.child, this.onTap, this.selected = false, this.padding = const EdgeInsets.all(16)});
+
+  @override
+  State<Tile> createState() => _TileState();
+}
+
+class _TileState extends State<Tile> {
+  bool _over = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = Palette.of(context);
+    final on = widget.selected;
+    final radius = BorderRadius.circular(phone ? 20 : 12);
+    final edge = on
+        ? p.accent
+        : _over
+        ? p.accent.withValues(alpha: 0.55)
+        : phone
+        ? Colors.transparent
+        : p.line;
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 140),
+      decoration: BoxDecoration(
+        borderRadius: radius,
+        boxShadow: [
+          if (_over && !phone)
+            BoxShadow(color: Colors.black.withValues(alpha: 0.07), blurRadius: 14, offset: const Offset(0, 4)),
+        ],
+      ),
+      child: Material(
+        color: on ? Color.alphaBlend(p.accent.withValues(alpha: phone ? 0.16 : 0.07), p.card) : p.card,
+        shape: RoundedRectangleBorder(
+          borderRadius: radius,
+          side: BorderSide(color: edge, width: on ? 1.5 : 1),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: widget.onTap,
+          onHover: (v) => setState(() => _over = v),
+          hoverColor: Colors.transparent,
+          child: Padding(padding: widget.padding, child: widget.child),
+        ),
+      ),
+    );
+  }
+}
+
+/// An icon on a soft square of its own colour.
+class Badge2 extends StatelessWidget {
+  final IconData icon;
+  final Color? color;
+  final double size;
+  const Badge2(this.icon, {super.key, this.color, this.size = 36});
+
+  @override
+  Widget build(BuildContext context) {
+    final c = color ?? Palette.of(context).accent;
+    return Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(color: c.withValues(alpha: 0.13), borderRadius: BorderRadius.circular(size * 0.28)),
+      child: Icon(icon, size: size * 0.52, color: c),
+    );
+  }
+}
+
+/// A small coloured label for a state: On, Off, Standing by.
+class Pill extends StatelessWidget {
+  final String text;
+  final Color color;
+  const Pill(this.text, this.color, {super.key});
+
+  @override
+  Widget build(BuildContext context) => Container(
+    padding: const EdgeInsets.fromLTRB(7, 3, 9, 3),
+    decoration: BoxDecoration(color: color.withValues(alpha: 0.13), borderRadius: BorderRadius.circular(20)),
+    child: Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Dot(color, size: 6),
+        const SizedBox(width: 6),
+        Text(
+          text,
+          style: TextStyle(fontSize: phone ? 12.5 : 11.5, fontWeight: FontWeight.w600, color: color),
+        ),
+      ],
+    ),
+  );
+}
+
+/// A small outlined button for one of a handful of choices.
+class Tag extends StatelessWidget {
+  final String label;
+  final bool selected;
+  final VoidCallback? onTap;
+  const Tag({super.key, required this.label, this.selected = false, this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    final p = Palette.of(context);
+    return Material(
+      color: selected ? p.accent.withValues(alpha: 0.14) : p.card,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(6),
+        side: BorderSide(color: selected ? p.accent.withValues(alpha: 0.6) : p.line),
+      ),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(6),
+        onTap: onTap,
+        child: Padding(
+          padding: EdgeInsets.symmetric(horizontal: phone ? 14 : 10, vertical: phone ? 8 : 5),
+          child: Text(label, style: TextStyle(fontSize: phone ? 14 : 12.5, color: selected ? p.accent : p.text)),
+        ),
+      ),
+    );
+  }
 }

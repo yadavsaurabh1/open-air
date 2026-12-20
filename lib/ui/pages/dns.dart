@@ -46,7 +46,7 @@ class DnsPage extends StatelessWidget {
       children: [
         Section(
           children: [
-            Row2(title: 'Status', below: StatusLine(on ? '${a.dns['state']}' : 'off', on ? '${a.dns['note']}' : 'Off')),
+            StatusRow(Icons.dns_rounded, on ? '${a.dns['state']}' : 'off', on ? '${a.dns['note'] ?? ''}' : 'Off'),
             if (on)
               Row2(
                 title: 'Answers given',

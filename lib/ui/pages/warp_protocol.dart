@@ -20,6 +20,7 @@ import 'package:openair_engine/openair_engine.dart';
 import '../../core/app_state.dart';
 import '../theme.dart';
 import '../widgets.dart';
+import 'warp.dart';
 
 const protocolLabels = {'awg': 'AmneziaWG', 'wireguard': 'WireGuard', 'masque': 'MASQUE'};
 
@@ -106,6 +107,7 @@ class _WarpProtocolPageState extends State<WarpProtocolPage> {
           'How OpenAir talks to Cloudflare. Each one gets you the same WARP; they differ in what this network '
           'sees and so in what it can block.',
       children: [
+        const WarpStatus(),
         Section(
           children: [
             for (final e in protocolLabels.entries)

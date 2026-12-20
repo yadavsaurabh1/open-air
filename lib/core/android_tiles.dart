@@ -33,7 +33,7 @@ class AndroidTiles {
       if (call.method == 'revoked') return app.vpnRevoked();
       if (call.method != 'set') return;
       final what = call.arguments['what'] as String, on = call.arguments['on'] as bool;
-      await app.change((s) => what == 'warp' ? s.warp.enabled = on : s.unblock.enabled = on);
+      await app.change((s) => s.turn(warp: what == 'warp', on: on));
     });
     app.addListener(_push);
     _push();

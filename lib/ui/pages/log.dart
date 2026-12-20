@@ -60,6 +60,14 @@ class _LogPageState extends State<LogPage> {
         ],
       ),
       children: [
+        if (a.raw['logFile'] case final String f)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 12, left: 2),
+            child: SelectableText(
+              'The last 15 minutes. Everything is also saved to $f',
+              style: TextStyle(fontSize: phone ? 13 : 12, color: p.muted),
+            ),
+          ),
         Container(
           decoration: BoxDecoration(
             color: p.card,
@@ -86,7 +94,7 @@ class _LogPageState extends State<LogPage> {
                                 style: mono(context, size: 11.5, color: p.muted),
                               ),
                               TextSpan(
-                                text: '${l['src']}'.padRight(6),
+                                text: '${l['src']}'.padRight(8),
                                 style: mono(context, size: 11.5, color: p.accent),
                               ),
                               TextSpan(text: '${l['msg']}', style: mono(context, size: 11.5)),

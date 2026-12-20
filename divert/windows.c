@@ -22,8 +22,8 @@
 // packet path, so it is not a race. Everything that is not a watched ClientHello, or the first packet
 // of a game's UDP flow, passes untouched.
 //
-// Usage: openair-divert [--ttl N] [--split N] [--fake copy|clean|sni] [--decoy-flaw sum|seq|sum,seq] [--port P ...]
-//                       [--udp-port LO-HI ...] [--udp-sip 0|1] [--udp-junk N] [--debug 0|1|2]
+// Usage: openair-divert [--ttl N] [--split N] [--fake copy|clean|sni] [--decoy-flaw sum|seq|sum,seq] [--port P ... | --all-ports]
+//                       [--other-decoy] [--udp-port LO-HI ...] [--udp-junk N] [--debug 0|1|2]
 // Needs administrator rights (the engine runs it elevated). WinDivert.dll and WinDivert64.sys must
 // sit next to the exe.
 
@@ -53,24 +53,12 @@ static void emit(void *ctx, const char *what, unsigned char *packet, unsigned le
     send1(what, packet, len, addr);
 }
 
-// Games over UDP. Some filters let a new UDP flow run for a few packets, recognise the game, then
-// drop the rest. At the start of each new flow to a --udp-port range this first sends what
-// AmneziaWG's sip disguise sends (a SIP INVITE, a SIP 100 Trying, then random junk), at the decoy
-// TTL: the filter files the flow as something else, and the junk dies before the game server.
+// Games over UDP: at the start of each new flow to a --udp-port range the decoys from desync.h
+// go first. --udp-junk -1 turns them off.
 static struct {
     unsigned short lo, hi;
 } udpRanges[16];
-static int nUdpRanges, udpJunk = 10, udpSip = 1;
-
-static const char sipInvite[] =
-    "INVITE sip:frank@sip.example.org SIP/2.0\r\nVia: SIP/2.0/UDP pc17.softphone.example.net;branch=z9hG4bKDk6oSnT2x97z8Byb\r\n"
-    "Max-Forwards: 69\r\nTo: Frank <sip:frank@sip.example.org>\r\nFrom: Erin <sip:erin@softphone.example.net>;tag=55512208\r\n"
-    "Call-ID: 28d53ecead8a400b@pc17.softphone.example.net\r\nCSeq: 660837 INVITE\r\nContact: <sip:erin@pc17.softphone.example.net>\r\n"
-    "Content-Type: application/sdp\r\nContent-Length: 0\r\n\r\n";
-static const char sipTrying[] =
-    "SIP/2.0 100 Trying\r\nVia: SIP/2.0/UDP pc17.softphone.example.net;branch=z9hG4bKDk6oSnT2x97z8Byb\r\n"
-    "To: Frank <sip:frank@sip.example.org>\r\nFrom: Erin <sip:erin@softphone.example.net>;tag=55512208\r\n"
-    "Call-ID: 28d53ecead8a400b@pc17.softphone.example.net\r\nCSeq: 660837 INVITE\r\nContent-Length: 0\r\n\r\n";
+static int nUdpRanges, udpJunk = 0;
 
 static int udpOption(int i, int argc, char **argv) {
     if (i + 1 >= argc) return 0;
@@ -83,8 +71,6 @@ static int udpOption(int i, int argc, char **argv) {
         udpRanges[nUdpRanges++].hi = (unsigned short)hi;
     } else if (!strcmp(a, "--udp-junk")) {
         udpJunk = atoi(v);
-    } else if (!strcmp(a, "--udp-sip")) {
-        udpSip = atoi(v);
     } else {
         return 0;
     }
@@ -98,7 +84,7 @@ static int udpWatched(unsigned short port) {
     return 0;
 }
 
-// A flow is new when nothing went to it for 30 s. A collision only costs an extra round of junk.
+// A flow is new when nothing went to it for 30 s. A collision only costs an extra pair of decoys.
 static int newFlow(UINT32 dst, unsigned short dport, unsigned short sport) {
     static struct {
         UINT32 dst;
@@ -137,23 +123,19 @@ static int udpDesync(unsigned char *packet, UINT len, WINDIVERT_ADDRESS *addr) {
     PWINDIVERT_IPHDR ip = NULL;
     PWINDIVERT_IPV6HDR ip6 = NULL;
     PWINDIVERT_UDPHDR udp = NULL;
-    if (opt.passthru || !nUdpRanges || !WinDivertHelperParsePacket(packet, len, &ip, &ip6, NULL, NULL, NULL, NULL, &udp, NULL, NULL, NULL, NULL) || !udp) return 0;
+    if (opt.passthru || !nUdpRanges || udpJunk < 0 || !WinDivertHelperParsePacket(packet, len, &ip, &ip6, NULL, NULL, NULL, NULL, &udp, NULL, NULL, NULL, NULL) || !udp) return 0;
     unsigned short dport = ntohs(udp->DstPort);
     if (!udpWatched(dport)) return 0;
     UINT32 dst = ip ? ip->DstAddr : ip6->DstAddr[3];
+    if (ip ? privateV4(ntohl(ip->DstAddr)) || udpSkipped(ntohl(ip->DstAddr)) : privateV6((const unsigned char *)ip6->DstAddr)) return 0;
     if (!newFlow(dst, dport, ntohs(udp->SrcPort))) return 0;
 
     unsigned hdr = (unsigned)((unsigned char *)udp - packet) + 8;
-    trace(1, "new udp flow to port %u from %u: sip %d, junk %d", dport, ntohs(udp->SrcPort), udpSip, udpJunk);
-    if (udpSip) {
-        sendJunk(packet, hdr, sipInvite, sizeof(sipInvite) - 1, addr);
-        sendJunk(packet, hdr, sipTrying, sizeof(sipTrying) - 1, addr);
-    }
-    unsigned char noise[224];
-    for (int i = 0; i < udpJunk; i++) {
-        unsigned n = 42 + (unsigned)(rand() % (224 - 42 + 1));
-        for (unsigned j = 0; j < n; j++) noise[j] = (unsigned char)rand();
-        sendJunk(packet, hdr, noise, n, addr);
+    trace(1, "new udp flow to port %u from %u, disguised", dport, ntohs(udp->SrcPort));
+    for (int i = 0; i < UDP_DECOYS; i++) {
+        unsigned char m[STUN_LEN];
+        stunRequest(m);
+        sendJunk(packet, hdr, m, sizeof(m), addr);
     }
     send1("pass", packet, len, addr);
     return 1;
@@ -166,16 +148,28 @@ static BOOL WINAPI onBreak(DWORD type) {
     return TRUE;
 }
 
-static char *buildFilter(void) {
+// `plain` leaves out what newer versions added, in case a driver turns the longer filter down.
+static char *buildFilter(int plain) {
     static char filter[2048];
     // only a TLS ClientHello leaves the kernel; every other packet goes straight out
     int n = snprintf(filter, sizeof(filter),
-                     "(outbound and tcp and tcp.PayloadLength > 5 and tcp.Payload[0] == 0x16 and "
-                     "tcp.Payload[1] == 0x03 and tcp.Payload[5] == 0x01 and (");
-    for (int i = 0; i < opt.nports && n < (int)sizeof(filter) - 32; i++) {
-        n += snprintf(filter + n, sizeof(filter) - n, "%stcp.DstPort == %u", i ? " or " : "", opt.ports[i]);
+                     "(outbound and !loopback and tcp and tcp.PayloadLength > 5 and tcp.Payload[0] == 0x16 and "
+                     "tcp.Payload[1] == 0x03 and tcp.Payload[5] == 0x01");
+    if (!opt.allPorts) {
+        n += snprintf(filter + n, sizeof(filter) - n, " and (");
+        for (int i = 0; i < opt.nports && n < (int)sizeof(filter) - 32; i++) {
+            n += snprintf(filter + n, sizeof(filter) - n, "%stcp.DstPort == %u", i ? " or " : "", opt.ports[i]);
+        }
+        n += snprintf(filter + n, sizeof(filter) - n, ")");
     }
-    n += snprintf(filter + n, sizeof(filter) - n, "))");
+    n += snprintf(filter + n, sizeof(filter) - n, ")");
+    if (opt.other && !plain) {
+        // off the web ports, each connection's SYN and its outgoing data come up too, so the first
+        // data can get its opener. Downloads are incoming and never pass through here.
+        n += snprintf(filter + n, sizeof(filter) - n,
+                      " or (outbound and !loopback and tcp and tcp.DstPort != 80 and tcp.DstPort != 443 and "
+                      "((tcp.Syn and !tcp.Ack) or tcp.PayloadLength > 0))");
+    }
     if (nUdpRanges) {
         // every packet to these ports comes up, but only a flow's first one is held back for junk
         n += snprintf(filter + n, sizeof(filter) - n, " or (outbound and !loopback and udp and (");
@@ -200,10 +194,15 @@ int main(int argc, char **argv) {
     }
     defaultPorts();
 
-    char *filter = buildFilter();
+    char *filter = buildFilter(0);
     trace(1, "filter: %s (ttl %d, split %d, fake %s)", filter, opt.ttl, opt.split, opt.fakeClean ? "clean" : "copy");
 
     HANDLE h = WinDivertOpen(filter, WINDIVERT_LAYER_NETWORK, 0, 0);
+    if (h == INVALID_HANDLE_VALUE && GetLastError() == ERROR_INVALID_PARAMETER && opt.other) {
+        fprintf(stderr, "openair-divert: the driver refused the full filter, going on without --other-decoy\n");
+        opt.other = 0;
+        h = WinDivertOpen(buildFilter(1), WINDIVERT_LAYER_NETWORK, 0, 0);
+    }
     if (h == INVALID_HANDLE_VALUE) {
         DWORD e = GetLastError();
         fprintf(stderr, "openair-divert: WinDivertOpen failed: %lu%s\n", e,
@@ -229,7 +228,9 @@ int main(int argc, char **argv) {
             continue;
         }
         if (udpDesync(packet, len, &addr)) continue;
-        if (!desync(packet, len, emit, &addr)) send1("pass", packet, len, &addr);
+        if (desync(packet, len, emit, &addr)) continue;
+        desyncOther(packet, len, emit, &addr);
+        send1("pass", packet, len, &addr);
     }
     WinDivertClose(h);
     return 0;

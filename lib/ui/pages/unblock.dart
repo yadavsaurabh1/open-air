@@ -41,10 +41,10 @@ class UnblockPage extends StatelessWidget {
       lead:
           'Try this first when a site or app won\'t open on this network. Your traffic still goes straight '
           'to the site, so everything stays as fast as usual and sites see your normal location.',
-      trailing: Toggle(u.enabled, (v) => a.change((s) => s.unblock.enabled = v)),
+      trailing: Toggle(u.enabled, (v) => a.change((s) => s.turn(warp: false, on: v))),
       children: [
         Section(
-          children: [Row2(title: 'Status', below: StatusLine(unblockState(a), unblockLine(a)))],
+          children: [StatusRow(Icons.lock_open_rounded, unblockState(a), unblockLine(a))],
         ),
         Section(
           title: 'Parts',
@@ -53,12 +53,14 @@ class UnblockPage extends StatelessWidget {
               title: 'Split proxy',
               subtitle: 'Cuts the first packet of each secure connection so the filter cannot read the site name.',
               trailing: Toggle(u.proxy.enabled, (v) => a.change((s) => s.unblock.proxy.enabled = v)),
+              opens: true,
               onTap: () => Shell.go(context, Spot.proxy),
             ),
             Row2(
               title: 'DNS fix',
               subtitle: 'Looks names up over encrypted DNS and swaps addresses the network blocks for ones that work.',
               trailing: Toggle(u.dns.enabled, (v) => a.change((s) => s.unblock.dns.enabled = v)),
+              opens: true,
               onTap: () => Shell.go(context, Spot.dns),
             ),
           ],

@@ -33,6 +33,39 @@ const _regions = {
   'Americas': ['SJC', 'LAX', 'IAD'],
 };
 
+/// WARP's state as it happens, for the pages whose changes make it reconnect.
+class WarpStatus extends StatelessWidget {
+  const WarpStatus({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final a = AppScope.of(context);
+    final state = warpState(a);
+    final busy = a.warp['state'] == 'connecting';
+    return Section(
+      children: [
+        StatusRow(
+          Icons.cloud_rounded,
+          state,
+          state == 'off'
+              ? 'WARP is off. Changes here are used the next time it connects.'
+              : a.settings.warp.enabled || !standby(a)
+              ? warpLine(a)
+              : backupLine(a),
+          trailing: state == 'off'
+              ? null
+              : busy
+              ? const SizedBox.square(dimension: 18, child: CircularProgressIndicator(strokeWidth: 2))
+              : OutlinedButton(
+                  onPressed: a.online ? () => a.run('/warp/reconnect', null, 'Reconnecting WARP') : null,
+                  child: const Text('Reconnect'),
+                ),
+        ),
+      ],
+    );
+  }
+}
+
 class WarpPage extends StatelessWidget {
   const WarpPage({super.key});
 
@@ -46,6 +79,7 @@ class WarpPage extends StatelessWidget {
     final android = a.platform == 'android';
     final systemNote = '${ws['systemNote'] ?? ''}';
     final masque = w.protocol == 'masque';
+    final by = standby(a);
     final how = switch (protocolInUse(ws)) {
       'masque' => 'MASQUE over ${ws['transport'] == 'h2' ? 'HTTP/2' : 'HTTP/3'}',
       'wireguard' => 'WireGuard',
@@ -57,18 +91,28 @@ class WarpPage extends StatelessWidget {
           'Use this for anything Unblock doesn\'t open. '
           'Everything goes through Cloudflare\'s free network, so this network can\'t see what you open, '
           'but it can be a little slower.',
-      trailing: Toggle(w.enabled, (v) => a.change((s) => s.warp.enabled = v)),
+      trailing: Toggle(w.enabled, (v) => a.change((s) => s.turn(warp: true, on: v))),
       children: [
+        if (by)
+          const Note(
+            'WARP is running in the background as Unblock\'s backup. '
+            'Turn it on here to send everything through it instead.',
+          ),
         if (ws['account'] == null && !masque)
           Note('WARP needs an account. Open Account to get one; it takes a few seconds.', warn: true),
         Section(
           children: [
-            Row2(
-              title: 'Status',
-              below: StatusLine(w.enabled ? '${ws['state']}' : 'off', w.enabled ? warpLine(a) : 'Off'),
-              trailing: w.enabled && ws['state'] != 'connecting'
+            StatusRow(
+              Icons.cloud_rounded,
+              warpState(a),
+              w.enabled
+                  ? warpLine(a)
+                  : by
+                  ? backupLine(a)
+                  : 'Off',
+              trailing: warpState(a) != 'off' && ws['state'] != 'connecting'
                   ? OutlinedButton(
-                      onPressed: a.online ? () => a.run('/warp/reconnect') : null,
+                      onPressed: a.online ? () => a.run('/warp/reconnect', null, 'Reconnecting WARP') : null,
                       child: const Text('Reconnect'),
                     )
                   : null,
@@ -122,7 +166,7 @@ class WarpPage extends StatelessWidget {
                         runSpacing: 6,
                         children: [
                           for (final code in r.value)
-                            _Chip(
+                            Tag(
                               label: colos[code] ?? code,
                               selected: w.locations.contains(code),
                               onTap: () => a.change((s) {
@@ -223,33 +267,6 @@ class WarpPage extends StatelessWidget {
           ],
         ),
       ],
-    );
-  }
-}
-
-class _Chip extends StatelessWidget {
-  final String label;
-  final bool selected;
-  final VoidCallback onTap;
-  const _Chip({required this.label, required this.selected, required this.onTap});
-
-  @override
-  Widget build(BuildContext context) {
-    final p = Palette.of(context);
-    return Material(
-      color: selected ? p.accent.withValues(alpha: 0.14) : Colors.transparent,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(6),
-        side: BorderSide(color: selected ? p.accent.withValues(alpha: 0.6) : p.line),
-      ),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(6),
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-          child: Text(label, style: TextStyle(fontSize: 12.5, color: selected ? p.accent : p.text)),
-        ),
-      ),
     );
   }
 }

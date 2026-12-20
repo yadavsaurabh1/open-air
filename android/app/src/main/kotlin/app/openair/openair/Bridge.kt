@@ -19,6 +19,8 @@ package app.openair.openair
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.net.VpnService
 import android.os.Build
 import android.os.Handler
@@ -29,6 +31,7 @@ import io.flutter.embedding.engine.FlutterEngineCache
 import io.flutter.embedding.engine.dart.DartExecutor
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
+import java.io.ByteArrayOutputStream
 
 // One Flutter engine per process, shared by the activity and the Quick Settings tiles. The OpenAir
 // engine isolate lives inside it, so it has to outlive the activity.
@@ -121,8 +124,23 @@ object Bridge {
                 val apps = launchableApps(app)
                 main.post { result.success(apps) }
             }.start()
+            "appIcon" -> Thread {
+                val png = appIcon(app, call.arguments as? String ?: "")
+                main.post { result.success(png) }
+            }.start()
             else -> result.notImplemented()
         }
+    }
+
+    private fun appIcon(app: Context, id: String): ByteArray? = try {
+        val side = 96
+        val icon = app.packageManager.getApplicationIcon(id)
+        val bitmap = Bitmap.createBitmap(side, side, Bitmap.Config.ARGB_8888)
+        icon.setBounds(0, 0, side, side)
+        icon.draw(Canvas(bitmap))
+        ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
+    } catch (_: Exception) {
+        null
     }
 
     private fun askVpn(app: Context, done: (Boolean) -> Unit) {

@@ -141,7 +141,7 @@ class _WarpAccountPageState extends State<WarpAccountPage> {
                         OutlinedButton(onPressed: () => _import(a, exit: true), child: const Text('Import…')),
                         OutlinedButton(
                           onPressed: a.registering || !a.online ? null : () => a.register(exit: true),
-                          child: const Text('Register'),
+                          child: Text(a.registering ? 'Registering…' : 'Register'),
                         ),
                       ],
                     ),

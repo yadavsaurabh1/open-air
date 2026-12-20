@@ -190,8 +190,8 @@ class AboutPage extends StatelessWidget {
                       child: Text(Platform.isAndroid ? 'Download' : 'Update'),
                     )
                   : OutlinedButton(
-                      onPressed: appVersion.isEmpty || !a.online ? null : a.checkForUpdate,
-                      child: const Text('Check now'),
+                      onPressed: appVersion.isEmpty || !a.online || a.checking ? null : a.checkForUpdate,
+                      child: Text(a.checking ? 'Checking…' : 'Check now'),
                     ),
             ),
             if (!Platform.isAndroid)

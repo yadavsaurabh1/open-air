@@ -24,6 +24,7 @@ import 'package:launch_at_startup/launch_at_startup.dart';
 import 'package:tray_manager/tray_manager.dart' as tray;
 import 'package:window_manager/window_manager.dart' as win;
 
+import '../ui/connect.dart' show Mode;
 import '../ui/shell.dart';
 import '../ui/status.dart';
 import 'app_state.dart';
@@ -45,7 +46,8 @@ class DesktopShell {
   final AppState app;
   tray.TrayIcon? _icon;
   late final tray.Menu _menu;
-  late final tray.MenuItem _status, _unblock, _warp, _reconnect, _login;
+  late final tray.MenuItem _status, _speed, _connect, _reconnect, _login;
+  final _modes = <String, tray.MenuItem>{};
   final _items = <tray.MenuItem>[];
   String _iconKey = '';
   String _menuKey = '';
@@ -111,20 +113,12 @@ class DesktopShell {
 
     _icon = tray.TrayIcon.create();
     _status = _item('', enabled: false);
-    _unblock = _item(
-      'Unblock',
-      type: tray.MenuItemType.checkbox,
-      onTap: () {
-        app.change((s) => s.unblock.enabled = !s.unblock.enabled);
-      },
-    );
-    _warp = _item(
-      'WARP',
-      type: tray.MenuItemType.checkbox,
-      onTap: () {
-        app.change((s) => s.warp.enabled = !s.warp.enabled);
-      },
-    );
+    _speed = _item('', enabled: false);
+    _connect = _item('Connect', onTap: () => app.change((s) => s.connect(!s.connected)));
+    for (final m in Mode.available) {
+      _modes[m.id] = _item(m.title, type: tray.MenuItemType.radio, onTap: () => app.change((s) => s.setMode(m.id)))
+        ..radioGroup = 1;
+    }
     _reconnect = _item('Reconnect WARP', onTap: () => app.run('/warp/reconnect'));
     _login = _item(
       'Start at login',
@@ -137,10 +131,15 @@ class DesktopShell {
     // held in fields so their native handles live as long as the icon
     _menu = tray.Menu.create()!
       ..addItem(_status)
+      ..addItem(_speed)
       ..addSeparator()
-      ..addItem(_unblock)
-      ..addItem(_warp)
+      ..addItem(_connect)
       ..addItem(_reconnect)
+      ..addSeparator();
+    for (final m in _modes.values) {
+      _menu.addItem(m);
+    }
+    _menu
       ..addSeparator()
       ..addItem(_item('Open OpenAir', onTap: show))
       ..addItem(_login)
@@ -196,16 +195,20 @@ class DesktopShell {
     final line = ready ? overallLine(app) : 'Starting…';
     final t = ready ? app.traffic : null;
     icon.setTooltip(t == null ? 'OpenAir · $line' : 'OpenAir · $line\n${speedLine(t)}');
-    _status.label = line;
-    _unblock.state = app.settings.unblock.enabled ? tray.MenuItemState.checked : tray.MenuItemState.unchecked;
-    _warp.state = app.settings.warp.enabled ? tray.MenuItemState.checked : tray.MenuItemState.unchecked;
+    final s = app.settings;
+    _status.label = ready ? '${overallHead(app)}  ·  $line' : line;
+    _speed.label = t == null ? 'No traffic counted while off' : '↓ ${dataSize(t['down'] ?? 0)}/s    ↑ ${dataSize(t['up'] ?? 0)}/s';
+    _connect.label = s.connected ? 'Disconnect' : 'Connect with ${modeShort[s.mode]}';
+    _connect.isEnabled = ready;
+    for (final e in _modes.entries) {
+      e.value.state = e.key == s.mode ? tray.MenuItemState.checked : tray.MenuItemState.unchecked;
+      e.value.isEnabled = ready;
+    }
     _login.state = app.prefs.startAtLogin ? tray.MenuItemState.checked : tray.MenuItemState.unchecked;
-    _unblock.isEnabled = ready;
-    _warp.isEnabled = ready;
-    _reconnect.isEnabled = ready && app.settings.warp.enabled;
+    _reconnect.isEnabled = ready && warpState(app) != 'off';
     // the Linux tray host keeps its own copy of the menu and only fetches it again when the whole
     // menu is handed over, so changed labels and ticks would never show
-    final menuKey = '$line ${app.settings.unblock.enabled} ${app.settings.warp.enabled} ${app.prefs.startAtLogin} $ready';
+    final menuKey = '$line ${s.connected} ${s.mode} ${app.prefs.startAtLogin} $ready';
     if (Platform.isLinux && menuKey != _menuKey) {
       _menuKey = menuKey;
       icon.setContextMenu(_menu);
