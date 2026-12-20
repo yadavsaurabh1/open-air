@@ -323,6 +323,9 @@ class GamingSettings {
   bool priority;
   bool mark;
   bool power; // full-performance power plan while a game runs, on battery too
+  // a new UDP connection tries a few ports and keeps the one on the shortest path; Unblock's
+  // packet helper does it, for as long as gaming mode is on
+  bool fastRoute;
 
   GamingSettings({
     this.enabled = false,
@@ -332,6 +335,7 @@ class GamingSettings {
     this.priority = false,
     this.mark = false,
     this.power = false,
+    this.fastRoute = false,
   }) : games = games ?? [];
 
   Map<String, dynamic> toJson() => {
@@ -342,6 +346,7 @@ class GamingSettings {
     'priority': priority,
     'mark': mark,
     'power': power,
+    'fastRoute': fastRoute,
   };
 
   factory GamingSettings.fromJson(Map<String, dynamic> j) => GamingSettings(
@@ -352,6 +357,7 @@ class GamingSettings {
     priority: j['priority'] ?? false,
     mark: j['mark'] ?? false,
     power: j['power'] ?? false,
+    fastRoute: j['fastRoute'] ?? false,
   );
 }
 

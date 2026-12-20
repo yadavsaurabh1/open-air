@@ -41,7 +41,7 @@ import 'warp/scanner.dart';
 import 'warp/trace.dart';
 import 'warp/xray.dart';
 
-const engineVersion = '0.5.7';
+const engineVersion = '0.5.9';
 
 /// Owns everything that runs: the split proxy, the DNS fix, WARP, and the system settings that
 /// point the device at them. [apply] makes reality match [settings].
@@ -621,7 +621,8 @@ class Engine {
   /// past the filter at the packet level. It needs no port and no proxy setting; it prints
   /// "openair-divert running" once it catches packets.
   Future<void> _applyDivert(bool want, UnblockSettings u) async {
-    final key = want ? '${u.proxy.fakeTtl}' : '';
+    final steer = Platform.isWindows && settings.gaming.enabled && settings.gaming.fastRoute;
+    final key = want ? '${u.proxy.fakeTtl} $steer' : '';
     if (!want || key != _divertKey || !(_divert?.running ?? true)) {
       await _divert?.stop();
       _divert = null;
@@ -641,6 +642,8 @@ class Engine {
       '--other-decoy',
       for (final r in divertUdpPorts) ...['--udp-port', r],
       for (final r in warpRanges) ...['--udp-skip', r],
+      // the probes die one hop past the decoys, where the paths have already parted
+      if (steer) ...['--udp-steer', '${u.proxy.fakeTtl + 1}'],
       if (Platform.isLinux) '--watch-stdin',
     ];
     final r = Runner('proxy', _bin('openair-divert'), args);

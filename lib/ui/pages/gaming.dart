@@ -82,6 +82,22 @@ class _GamingPageState extends State<GamingPage> {
           children: [SwitchRow(title: 'Gaming mode', value: g.enabled, onChanged: (v) => set((s) => s.enabled = v))],
         ),
         Section(
+          title: 'Ping',
+          footer:
+              'Works through Unblock, so Unblock has to be on. It can\'t tell a game from other programs, so it '
+              'does this for every program while Gaming mode is on. Turn it off if calls or torrents misbehave.',
+          children: [
+            SwitchRow(
+              title: 'Faster route',
+              subtitle:
+                  'Some networks send half of all connections the long way round, and a match stays on the way '
+                  'it started. Each new connection tries a few ways out and keeps the quickest.',
+              value: g.fastRoute,
+              onChanged: g.enabled ? (v) => set((s) => s.fastRoute = v) : null,
+            ),
+          ],
+        ),
+        Section(
           title: 'While a game runs',
           footer:
               'OpenAir always pauses its update checks and traffic counting during a game. The upload cap and '

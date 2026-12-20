@@ -23,7 +23,7 @@
 // of a game's UDP flow, passes untouched.
 //
 // Usage: openair-divert [--ttl N] [--split N] [--fake copy|clean|sni] [--decoy-flaw sum|seq|sum,seq] [--port P ... | --all-ports]
-//                       [--other-decoy] [--udp-port LO-HI ...] [--udp-junk N] [--debug 0|1|2]
+//                       [--other-decoy] [--udp-port LO-HI ...] [--udp-junk N] [--udp-steer TTL] [--debug 0|1|2]
 // Needs administrator rights (the engine runs it elevated). WinDivert.dll and WinDivert64.sys must
 // sit next to the exe.
 
@@ -38,6 +38,52 @@ static void send1(const char *what, unsigned char *packet, UINT len, WINDIVERT_A
     if (!WinDivertSend(g_handle, packet, len, NULL, addr)) {
         trace(1, "send %s failed: %lu (len %u, v6 %u)", what, GetLastError(), len, (unsigned)addr->IPv6);
     }
+}
+
+#define STEER_CTX WINDIVERT_ADDRESS
+static uint64_t steerNow(void) {
+    static LARGE_INTEGER freq;
+    LARGE_INTEGER t;
+    if (!freq.QuadPart) QueryPerformanceFrequency(&freq);
+    QueryPerformanceCounter(&t);
+    return (uint64_t)(t.QuadPart / freq.QuadPart) * 1000000u + (uint64_t)(t.QuadPart % freq.QuadPart) * 1000000u / (uint64_t)freq.QuadPart;
+}
+#include "steer.h"
+
+// a fragment's checksum can't be worked out from the fragment; steer.h has kept it right already
+static void steerSend(unsigned char *p, unsigned len, WINDIVERT_ADDRESS *addr) {
+    if ((getBE16(p + 6) & 0x3FFF) == 0) WinDivertHelperCalcChecksums(p, len, addr, 0);
+    send1("steered", p, len, addr);
+}
+
+static CRITICAL_SECTION steerLock;
+
+static DWORD WINAPI steerClock(LPVOID arg) {
+    (void)arg;
+    for (;;) {
+        Sleep(4);
+        EnterCriticalSection(&steerLock);
+        steerTick();
+        LeaveCriticalSection(&steerLock);
+    }
+    return 0;
+}
+
+// What comes in is here only for the faster route: answers to its probes, and packets for a flow
+// it moved to another port.
+static int steerInbound(unsigned char *p, UINT len, WINDIVERT_ADDRESS *addr) {
+    unsigned ihl = (p[0] & 15u) * 4;
+    if (steerTtl <= 0 || (p[0] >> 4) != 4 || ihl < 20 || len < ihl + 8) return 0;
+    int mine = 0;
+    EnterCriticalSection(&steerLock);
+    if (p[9] == 1) {
+        mine = steerIcmp(p, len);
+    } else if (p[9] == 17 && (getBE16(p + 6) & 0x1FFF) == 0 && steerIn(p, ihl)) {
+        steerSend(p, len, addr);
+        mine = 1;
+    }
+    LeaveCriticalSection(&steerLock);
+    return mine;
 }
 
 static void emit(void *ctx, const char *what, unsigned char *packet, unsigned len, const Packet *k) {
@@ -71,6 +117,8 @@ static int udpOption(int i, int argc, char **argv) {
         udpRanges[nUdpRanges++].hi = (unsigned short)hi;
     } else if (!strcmp(a, "--udp-junk")) {
         udpJunk = atoi(v);
+    } else if (!strcmp(a, "--udp-steer")) {
+        steerTtl = atoi(v);
     } else {
         return 0;
     }
@@ -84,21 +132,30 @@ static int udpWatched(unsigned short port) {
     return 0;
 }
 
-// A flow is new when nothing went to it for 30 s. A collision only costs an extra pair of decoys.
+// A flow is new when nothing went to it for 30 s. Four flows share a slot, and a new one takes the
+// place of the one that has been quiet longest, so two busy flows can't keep pushing each other out.
 static int newFlow(UINT32 dst, unsigned short dport, unsigned short sport) {
     static struct {
         UINT32 dst;
         unsigned short dport, sport;
         DWORD seen;
-    } flows[512];
+    } flows[512][4];
     DWORD now = GetTickCount();
     unsigned i = (dst ^ (dst >> 15) ^ ((unsigned)dport << 7) ^ sport) % 512;
-    int fresh = !(flows[i].dst == dst && flows[i].dport == dport && flows[i].sport == sport && now - flows[i].seen < 30000);
-    flows[i].dst = dst;
-    flows[i].dport = dport;
-    flows[i].sport = sport;
-    flows[i].seen = now;
-    return fresh;
+    int oldest = 0;
+    for (int k = 0; k < 4; k++) {
+        if (flows[i][k].dst == dst && flows[i][k].dport == dport && flows[i][k].sport == sport) {
+            int fresh = now - flows[i][k].seen >= 30000;
+            flows[i][k].seen = now;
+            return fresh;
+        }
+        if (now - flows[i][k].seen > now - flows[i][oldest].seen) oldest = k;
+    }
+    flows[i][oldest].dst = dst;
+    flows[i][oldest].dport = dport;
+    flows[i][oldest].sport = sport;
+    flows[i][oldest].seen = now;
+    return 1;
 }
 
 static void sendJunk(const unsigned char *packet, unsigned hdr, const void *body, unsigned n, const WINDIVERT_ADDRESS *addr) {
@@ -128,7 +185,18 @@ static int udpDesync(unsigned char *packet, UINT len, WINDIVERT_ADDRESS *addr) {
     if (!udpWatched(dport)) return 0;
     UINT32 dst = ip ? ip->DstAddr : ip6->DstAddr[3];
     if (ip ? privateV4(ntohl(ip->DstAddr)) || udpSkipped(ntohl(ip->DstAddr)) : privateV6((const unsigned char *)ip6->DstAddr)) return 0;
-    if (!newFlow(dst, dport, ntohs(udp->SrcPort))) return 0;
+    int fresh = newFlow(dst, dport, ntohs(udp->SrcPort)), steered = 0;
+    if (steerTtl > 0 && ip) {
+        EnterCriticalSection(&steerLock);
+        steered = steerOut(packet, len, (unsigned)((unsigned char *)udp - packet), addr, fresh);
+        LeaveCriticalSection(&steerLock);
+        if (steered == 1) return 1;
+        if (steered == 2 && (getBE16(packet + 6) & 0x3FFF) == 0) WinDivertHelperCalcChecksums(packet, len, addr, 0);
+    }
+    if (!fresh) {
+        if (steered == 2) send1("pass", packet, len, addr);
+        return steered == 2;
+    }
 
     unsigned hdr = (unsigned)((unsigned char *)udp - packet) + 8;
     trace(1, "new udp flow to port %u from %u, disguised", dport, ntohs(udp->SrcPort));
@@ -177,7 +245,13 @@ static char *buildFilter(int plain) {
             n += snprintf(filter + n, sizeof(filter) - n, "%s(udp.DstPort >= %u and udp.DstPort <= %u)", i ? " or " : "",
                           udpRanges[i].lo, udpRanges[i].hi);
         }
-        snprintf(filter + n, sizeof(filter) - n, "))");
+        n += snprintf(filter + n, sizeof(filter) - n, "))");
+        if (steerTtl > 0) {
+            snprintf(filter + n, sizeof(filter) - n,
+                     " or (inbound and icmp and icmp.Type == 11) or (inbound and !loopback and udp and "
+                     "udp.DstPort >= %u and udp.DstPort < %u)",
+                     STEER_POOL_LO, STEER_POOL_LO + STEER_POOL_N);
+        }
     }
     return filter;
 }
@@ -213,6 +287,8 @@ int main(int argc, char **argv) {
     // the packets it holds are the start of someone's connection: don't let a busy PC delay them
     SetPriorityClass(GetCurrentProcess(), HIGH_PRIORITY_CLASS);
     srand(GetTickCount());
+    InitializeCriticalSection(&steerLock);
+    if (steerTtl > 0) CreateThread(NULL, 0, steerClock, NULL, 0, NULL);
     SetConsoleCtrlHandler(onBreak, TRUE);
     printf("openair-divert running\n");
     fflush(stdout);
@@ -225,6 +301,10 @@ int main(int argc, char **argv) {
             DWORD e = GetLastError();
             if (e == ERROR_NO_DATA) break; // shutdown, queue drained
             trace(1, "recv failed: %lu", e);
+            continue;
+        }
+        if (!addr.Outbound) {
+            if (!steerInbound(packet, len, &addr)) send1("pass", packet, len, &addr);
             continue;
         }
         if (udpDesync(packet, len, &addr)) continue;
