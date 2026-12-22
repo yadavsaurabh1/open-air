@@ -12,6 +12,8 @@ permissions:
 
 env:
   FLUTTER_VERSION: "3.50.3"
+  # where the app sends problem reports: the openair-reports Worker
+  REPORT_URL: https://openair-reports.sy5517512.workers.dev
 
 jobs:
   version:
@@ -53,7 +55,7 @@ jobs:
           channel: stable
           cache: true
       - name: Build
-        run: flutter build macos --release --build-name ${{ needs.version.outputs.name }} --build-number ${{ github.run_number }} --dart-define=OPENAIR_VERSION=${{ needs.version.outputs.name }}
+        run: flutter build macos --release --build-name ${{ needs.version.outputs.name }} --build-number ${{ github.run_number }} --dart-define=OPENAIR_VERSION=${{ needs.version.outputs.name }} --dart-define=OPENAIR_REPORT_URL=${{ env.REPORT_URL }}
       - name: Check helpers
         run: ls -l build/macos/Build/Products/Release/OpenAir.app/Contents/Resources/bin/{openair-engine,openair-divert,ciadpi,xray,usque}
       - name: Make DMG
@@ -78,7 +80,7 @@ jobs:
           channel: stable
           cache: true
       - name: Build
-        run: flutter build windows --release --build-name ${{ needs.version.outputs.name }} --build-number ${{ github.run_number }} --dart-define=OPENAIR_VERSION=${{ needs.version.outputs.name }}
+        run: flutter build windows --release --build-name ${{ needs.version.outputs.name }} --build-number ${{ github.run_number }} --dart-define=OPENAIR_VERSION=${{ needs.version.outputs.name }} --dart-define=OPENAIR_REPORT_URL=${{ env.REPORT_URL }}
       - name: Check helpers
         shell: pwsh
         run: |
@@ -123,7 +125,7 @@ jobs:
           channel: stable
           cache: true
       - name: Build
-        run: flutter build linux --release --build-name ${{ needs.version.outputs.name }} --build-number ${{ github.run_number }} --dart-define=OPENAIR_VERSION=${{ needs.version.outputs.name }}
+        run: flutter build linux --release --build-name ${{ needs.version.outputs.name }} --build-number ${{ github.run_number }} --dart-define=OPENAIR_VERSION=${{ needs.version.outputs.name }} --dart-define=OPENAIR_REPORT_URL=${{ env.REPORT_URL }}
       - name: Pack
         run: |
           bundle=build/linux/x64/release/bundle
@@ -177,16 +179,16 @@ jobs:
           out=build/app/outputs/flutter-apk
           mkdir -p build/dist
           # one APK per CPU type: smaller downloads
-          flutter build apk --release --split-per-abi --target-platform $targets --build-name $V --build-number $N --dart-define=OPENAIR_VERSION=$V
+          flutter build apk --release --split-per-abi --target-platform $targets --build-name $V --build-number $N --dart-define=OPENAIR_VERSION=$V --dart-define=OPENAIR_REPORT_URL=${{ env.REPORT_URL }}
           for abi in arm64-v8a x86_64; do
             cp $out/app-$abi-release.apk build/dist/OpenAir-$V-android-$abi.apk
           done
           # and one that runs on any of them
-          flutter build apk --release --target-platform $targets --build-name $V --build-number $N --dart-define=OPENAIR_VERSION=$V
+          flutter build apk --release --target-platform $targets --build-name $V --build-number $N --dart-define=OPENAIR_VERSION=$V --dart-define=OPENAIR_REPORT_URL=${{ env.REPORT_URL }}
           cp $out/app-release.apk build/dist/OpenAir-$V-android-universal.apk
           # the Google Play bundle: Play updates it, so it never checks GitHub. Its version code stays above
           # the per-CPU APKs' (2000+N, 4000+N), so Play can update a copy first installed from GitHub
-          flutter build appbundle --release --target-platform $targets --build-name $V --build-number $((N + 10000)) --dart-define=OPENAIR_VERSION=$V --dart-define=OPENAIR_STORE=play
+          flutter build appbundle --release --target-platform $targets --build-name $V --build-number $((N + 10000)) --dart-define=OPENAIR_VERSION=$V --dart-define=OPENAIR_REPORT_URL=${{ env.REPORT_URL }} --dart-define=OPENAIR_STORE=play
           mkdir -p build/play
           cp build/app/outputs/bundle/release/app-release.aab build/play/OpenAir-$V-play.aab
       - uses: actions/upload-artifact@v4
