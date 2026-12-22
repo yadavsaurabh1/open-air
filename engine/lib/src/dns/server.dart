@@ -40,6 +40,10 @@ class DnsServer {
   /// answer, so programs use IPv4 instead of trying an address that goes nowhere.
   bool ipv4Only = false;
 
+  /// Names a rule is about. Their HTTPS records are left out: with one, a browser hides the site's name
+  /// from the rule or goes over QUIC.
+  bool Function(String name)? ruled;
+
   DnsServer({this.host = '127.0.0.1', required this.port, required this.doh, this.fixer}) {
     fixer?.onChange = clearCache;
   }
@@ -143,6 +147,7 @@ class DnsServer {
   Future<Uint8List> _answer(Uint8List q) async {
     if (q.length < 12) return errorReply(Uint8List(12));
     if (ipv4Only && _asksIpv6(q)) return errorReply(q, code: 0);
+    if (ruled != null && _asksRuled(q)) return errorReply(q, code: 0);
     final key = String.fromCharCodes(q.sublist(2));
     final hit = _cache[key];
     final now = DateTime.now();
@@ -199,6 +204,15 @@ class DnsServer {
   static bool _asksIpv6(Uint8List q) {
     try {
       return question(q).$2 == 28;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  bool _asksRuled(Uint8List q) {
+    try {
+      final (name, type) = question(q);
+      return (type == 64 || type == 65) && ruled!(name.toLowerCase());
     } catch (_) {
       return false;
     }

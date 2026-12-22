@@ -219,12 +219,12 @@ File _newToken(String path) {
 }
 
 // ---------------------------------------------------------------- Linux background service
-// A systemd service, like tailscaled or warp-svc: DNS, openair-divert and WARP's tunnel need root,
-// so the engine runs as root from root-owned files and the app talks to it over its local API.
+// A root service, like tailscaled or warp-svc: DNS, openair-divert and WARP's tunnel need root, so
+// the engine runs as root from root-owned files and the app talks to it over its local API.
+// system/init.dart hands it to whatever starts services here.
 
 const _linuxBin = '/opt/openair/bin';
 const _linuxData = '/var/lib/openair';
-const _unit = '/etc/systemd/system/openair-engine.service';
 
 Future<String> _must(String exe, List<String> args) async {
   final r = await Process.run(exe, args);
@@ -233,10 +233,13 @@ Future<String> _must(String exe, List<String> args) async {
 }
 
 Future<void> _installLinux(String from, String user) async {
-  if (!Directory('/run/systemd/system').existsSync()) throw StateError('the background service needs systemd');
+  final init = InitSystem.detect();
+  if (init == null) {
+    throw StateError('the background service needs systemd, OpenRC, runit, dinit, s6 or SysV init, and none was found');
+  }
   if (!RegExp(r'^[A-Za-z0-9_][A-Za-z0-9_.-]*$').hasMatch(user)) throw ArgumentError('bad user name: $user');
   final home = (await _must('getent', ['passwd', user])).split(':')[5];
-  await Process.run('systemctl', ['stop', 'openair-engine']);
+  await init.stop();
 
   final bin = Directory(_linuxBin)..createSync(recursive: true);
   for (final f in Directory(from).listSync().whereType<File>()) {
@@ -264,32 +267,19 @@ Future<void> _installLinux(String from, String user) async {
   await _must('chown', ['$user:root', tokenFile.path]);
   await _must('chmod', ['600', tokenFile.path]);
 
-  File(_unit).writeAsStringSync('''[Unit]
-Description=OpenAir engine (Unblock, DNS and WARP)
-Wants=network-online.target
-After=network-online.target
-
-[Service]
-ExecStart=$_linuxBin/openair-engine serve --data $_linuxData --bin $_linuxBin --token-file $_linuxData/token --user $user
-Restart=always
-RestartSec=2
-UMask=0077
-
-[Install]
-WantedBy=multi-user.target
-''');
-  await _must('systemctl', ['daemon-reload']);
-  await _must('systemctl', ['enable', '--now', 'openair-engine']);
+  await init.install(
+    '$_linuxBin/openair-engine serve --data $_linuxData --bin $_linuxBin --token-file $_linuxData/token --user $user',
+  );
   stdout.writeln('installed');
 }
 
 Future<void> _uninstallLinux() async {
-  await Process.run('systemctl', ['disable', '--now', 'openair-engine']);
+  final init = InitSystem.detect();
+  await init?.stop();
   try {
     await SystemNet.forPlatform(_linuxData).restore();
   } catch (_) {}
-  if (File(_unit).existsSync()) File(_unit).deleteSync();
-  await Process.run('systemctl', ['daemon-reload']);
+  await init?.remove();
   for (final d in ['/opt/openair', _linuxData]) {
     if (Directory(d).existsSync()) Directory(d).deleteSync(recursive: true);
   }
@@ -454,6 +444,8 @@ Future<void> _uninstallWindows(String? oldData) async {
   for (final t in [_winTask, _winBootTask]) {
     await Process.run('schtasks', ['/Delete', '/TN', t, '/F']);
   }
+  // openair-divert lets the WARP backup's connections in through this rule (divert/windows.c)
+  await Process.run('netsh', ['advfirewall', 'firewall', 'delete', 'rule', 'name=OpenAir backup']);
   // a helper that was just ended can hold its file for a moment
   for (var i = 0; i < 10 && Directory(root).existsSync(); i++) {
     try {

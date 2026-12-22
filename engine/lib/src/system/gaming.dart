@@ -23,6 +23,8 @@ import 'package:ffi/ffi.dart';
 
 import '../log.dart';
 import '../settings.dart';
+import 'gaming_unix.dart';
+import 'system.dart';
 
 /// Games OpenAir knows without being told, by the file name of the program that draws the game.
 const knownGames = {
@@ -41,6 +43,35 @@ const knownGames = {
   'GenshinImpact.exe': 'Genshin Impact',
   'project8.exe': 'Deadlock',
   'Marvel-Win64-Shipping.exe': 'Marvel Rivals',
+};
+
+/// The same for games with a Mac or Linux version of their own. Under Proton and Wine a Windows game
+/// keeps its .exe name, so on Linux the list above counts too.
+const _macGames = {
+  'LeagueofLegends': 'League of Legends',
+  'dota2': 'Dota 2',
+  'RobloxPlayer': 'Roblox',
+  'World of Warcraft': 'World of Warcraft',
+};
+const _linuxGames = {'cs2': 'Counter-Strike 2', 'dota2': 'Dota 2', 'tf_linux64': 'Team Fortress 2'};
+
+/// The games known on this system, by program name.
+final Map<String, String> gamesHere = Platform.isWindows
+    ? knownGames
+    : Platform.isMacOS
+    ? _macGames
+    : Platform.isLinux
+    ? {...knownGames, ..._linuxGames}
+    : const {};
+
+/// What gaming mode can do on a system; the app shows only these.
+enum GamingHelp { fastRoute, capUpload, priority, power, mark, wifi }
+
+final Set<GamingHelp> _help = switch (Platform.operatingSystem) {
+  'windows' => {GamingHelp.fastRoute, GamingHelp.capUpload, GamingHelp.priority, GamingHelp.power, GamingHelp.mark},
+  'macos' || 'linux' => {GamingHelp.fastRoute, GamingHelp.priority, GamingHelp.power, GamingHelp.wifi},
+  'android' => {GamingHelp.fastRoute, GamingHelp.wifi},
+  _ => {},
 };
 
 /// Programs that do heavy work in the background and can wait while a game runs.
@@ -66,21 +97,31 @@ const _ours = ['xray.exe', 'usque.exe', 'ciadpi.exe', 'openair-divert.exe'];
 const _ifeo = r'HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options';
 const _policyPrefix = 'OpenAir gaming';
 
-/// Windows gaming mode. Nothing here opens the game's own process, which anti-cheat watches for:
-/// its priority is set by Windows itself when the game starts (Image File Execution Options), and
-/// the network rules match the game by its file name.
+/// Gaming mode. Nothing here opens the game's own process, which anti-cheat watches for: on Windows
+/// its priority is set by the system itself when the game starts (Image File Execution Options), and
+/// the network rules match the game by its file name. On macOS and Linux only other programs are
+/// touched (gaming_unix.dart). Android doesn't let an app see which others run, so there it is on
+/// for as long as its switch is.
 class Gaming {
   final String dataDir;
-  Gaming(this.dataDir);
+  final WifiKeeper? wifiKeeper;
+  Gaming(this.dataDir, {this.wifiKeeper});
 
-  String? playing; // the game's exe while one runs
+  late final _unix = UnixGaming(dataDir);
+  bool _androidWifi = false;
+
+  String? playing; // the game's program name while one runs
+  bool _forced = false; // on without a game, for the time the user picked
   String note = '';
   int _missed = 0;
   bool _busy = false;
   final _lowered = <int>{};
   bool _policies = false;
 
-  bool get active => playing != null;
+  bool get active => playing != null || _forced;
+
+  static bool _forceWanted(GamingSettings g) =>
+      g.enabled && g.forceUntil > DateTime.now().millisecondsSinceEpoch;
 
   // the power plan that was active before the game, kept on disk so a crash can't strand the PC on ours
   File get _planFile => File('$dataDir${Platform.pathSeparator}gaming-power.json');
@@ -130,12 +171,13 @@ class Gaming {
 
   File get _ifeoFile => File('$dataDir${Platform.pathSeparator}gaming-priority.json');
 
-  static Set<String> gamesFor(GamingSettings g) => {...knownGames.keys, ...g.games};
+  static Set<String> gamesFor(GamingSettings g) => {...gamesHere.keys, ...g.games};
 
-  static String label(String exe) => knownGames[exe] ?? exe.replaceAll(RegExp(r'\.exe$', caseSensitive: false), '');
+  static String label(String exe) => gamesHere[exe] ?? exe.replaceAll(RegExp(r'\.exe$', caseSensitive: false), '');
 
   /// Clear what a run that ended without warning left: network rules live until reboot.
   Future<void> cleanUp() async {
+    if (Platform.isMacOS || Platform.isLinux) return _unix.restore();
     if (!Platform.isWindows) return;
     await _removePolicies(force: true);
     await _restorePower();
@@ -177,31 +219,53 @@ class Gaming {
 
   /// Called every few seconds: notice a game starting or ending.
   Future<void> tick(GamingSettings g) async {
-    if (!Platform.isWindows || _busy) return;
+    if (_busy) return;
     _busy = true;
     try {
+      if (Platform.isAndroid) return await _tickAndroid(g);
       if (!g.enabled) {
-        if (active) await _end(g);
+        if (active) await _end();
         return;
       }
       final games = {for (final e in gamesFor(g)) e.toLowerCase(): e};
       final running = runningPrograms();
       final found = running.map((p) => games[p.$2.toLowerCase()]).whereType<String>().firstOrNull;
+      final force = _forceWanted(g);
       if (found != null) {
         _missed = 0;
-        if (!active) await _start(found, g, running);
-      } else if (active && ++_missed >= 2) {
-        await _end(g);
+        if (playing == null) {
+          if (_forced) await _end();
+          await _start(found, g, running);
+        }
+      } else if (playing != null) {
+        if (++_missed >= 2) await _end();
+      } else if (force != _forced) {
+        force ? await _start(null, g, running) : await _end();
       }
+      if (active && g.wifi) await _unix.holdWifi();
     } finally {
       _busy = false;
     }
   }
 
-  Future<void> _start(String exe, GamingSettings g, List<(int, String)> running) async {
+  Future<void> _tickAndroid(GamingSettings g) async {
+    final want = g.enabled && g.wifi;
+    if (want == _androidWifi || wifiKeeper == null) return;
+    await wifiKeeper!.keepWifiAwake(want);
+    _androidWifi = want;
+    Log.add('gaming', want ? 'Wi-Fi held in its low-latency mode' : 'Wi-Fi may save power again');
+  }
+
+  /// [exe] is null when the user turned it on without a game.
+  Future<void> _start(String? exe, GamingSettings g, List<(int, String)> running) async {
     playing = exe;
+    _forced = exe == null;
     note = '';
-    Log.add('gaming', '${label(exe)} started; gaming mode on');
+    Log.add('gaming', exe == null ? 'gaming mode on for a while, without a game' : '${label(exe)} started; gaming mode on');
+    if (!Platform.isWindows) {
+      note = await _unix.start(g, running);
+      return;
+    }
     if (g.priority) {
       final heavy = _background.map((e) => e.toLowerCase()).toSet();
       for (final (pid, name) in running) {
@@ -212,10 +276,12 @@ class Gaming {
     if (g.capUpload || g.mark) unawaited(_addPolicies(exe, g));
   }
 
-  Future<void> _end(GamingSettings g) async {
-    Log.add('gaming', '${label(playing!)} closed; gaming mode off');
+  Future<void> _end() async {
+    Log.add('gaming', playing == null ? 'gaming mode off again' : '${label(playing!)} closed; gaming mode off');
     playing = null;
+    _forced = false;
     _missed = 0;
+    if (!Platform.isWindows) return _unix.restore();
     for (final pid in _lowered) {
       _setPriority(pid, _normal, onlyIf: _belowNormal);
     }
@@ -226,20 +292,22 @@ class Gaming {
 
   /// Windows QoS rules that last until reboot: other programs' uploads capped, the game left alone
   /// (and its packets marked when asked). The more specific rule wins, so the game's beats the cap.
-  Future<void> _addPolicies(String exe, GamingSettings g) async {
+  Future<void> _addPolicies(String? exe, GamingSettings g) async {
     final bits = g.capMbps.clamp(1, 1000) * 1000 * 1000;
     final mark = g.mark ? '-DSCPAction 46' : '-ThrottleRateActionBitsPerSecond 10000000000';
     final lines = [
       if (g.capUpload)
         "New-NetQosPolicy -Name '$_policyPrefix: others' -Default -ThrottleRateActionBitsPerSecond $bits "
             '-PolicyStore ActiveStore',
-      "New-NetQosPolicy -Name '$_policyPrefix: game' -AppPathNameMatchCondition '${exe.replaceAll("'", "''")}' "
-          '$mark -PolicyStore ActiveStore',
+      if (exe != null)
+        "New-NetQosPolicy -Name '$_policyPrefix: game' -AppPathNameMatchCondition '${exe.replaceAll("'", "''")}' "
+            '$mark -PolicyStore ActiveStore',
       if (g.capUpload)
         for (final (i, own) in _ours.indexed)
           "New-NetQosPolicy -Name '$_policyPrefix: openair $i' -AppPathNameMatchCondition '$own' "
               '-ThrottleRateActionBitsPerSecond 10000000000 -PolicyStore ActiveStore',
     ];
+    if (lines.isEmpty) return;
     _policies = true;
     final ok = await _powershell(lines.map((l) => '$l | Out-Null').join('; '));
     if (!ok) {
@@ -277,10 +345,10 @@ class Gaming {
   }
 
   Map<String, dynamic> toJson() => {
-    'available': Platform.isWindows,
+    'can': [for (final h in _help) h.name],
     'playing': playing == null ? null : label(playing!),
+    'forced': _forced,
     'note': note,
-    'known': knownGames,
   };
 }
 
@@ -334,6 +402,7 @@ final _setPriorityClass = _kernel32?.lookupFunction<Int32 Function(IntPtr, Uint3
 
 /// Every running program's id and file name, without starting another program to ask.
 List<(int, String)> runningPrograms() {
+  if (Platform.isMacOS || Platform.isLinux) return unixPrograms();
   if (_kernel32 == null) return const [];
   final snap = _snapshot!(2, 0); // TH32CS_SNAPPROCESS
   if (snap == -1) return const [];

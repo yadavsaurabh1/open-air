@@ -21,6 +21,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../core/app_state.dart';
+import 'motion.dart';
 import 'theme.dart';
 
 const sidebarWidth = 244.0;
@@ -32,7 +33,10 @@ class PageBody extends StatelessWidget {
   final List<Widget> children;
   final Widget? trailing;
 
-  const PageBody({super.key, required this.title, this.lead, required this.children, this.trailing});
+  /// On a computer, where the page was opened from: its name and the way back.
+  final (String, VoidCallback)? back;
+
+  const PageBody({super.key, required this.title, this.lead, required this.children, this.trailing, this.back});
 
   @override
   Widget build(BuildContext context) {
@@ -47,6 +51,31 @@ class PageBody extends StatelessWidget {
     return ListView(
       padding: EdgeInsets.fromLTRB(side, wide ? 30 : 4, side, 40),
       children: [
+        if (wide && back != null)
+          Align(
+            alignment: Alignment.centerLeft,
+            child: Padding(
+              padding: const EdgeInsets.only(bottom: 6),
+              child: InkWell(
+                borderRadius: BorderRadius.circular(5),
+                onTap: back!.$2,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(0, 3, 8, 3),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.chevron_left_rounded, size: 18, color: p.accent),
+                      const SizedBox(width: 2),
+                      Text(
+                        back!.$1,
+                        style: TextStyle(fontSize: 13, fontWeight: FontWeight.w500, color: p.accent),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
         if (wide)
           Row(
             children: [
@@ -155,7 +184,7 @@ class Section extends StatelessWidget {
               side: BorderSide(color: p.line),
             ),
             clipBehavior: Clip.antiAlias,
-            child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: rows),
+            child: Grow(child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: rows)),
           ),
           if (footer != null)
             Padding(
@@ -564,7 +593,8 @@ class Dot extends StatelessWidget {
   const Dot(this.color, {super.key, this.size = 8});
 
   @override
-  Widget build(BuildContext context) => Container(
+  Widget build(BuildContext context) => AnimatedContainer(
+    duration: motion(context, 250),
     width: size,
     height: size,
     decoration: BoxDecoration(color: color, shape: BoxShape.circle),
@@ -623,7 +653,29 @@ class StatusLine extends StatelessWidget {
 class Note extends StatelessWidget {
   final String text;
   final bool warn;
-  const Note(this.text, {super.key, this.warn = false});
+  final String? action;
+  final VoidCallback? onAction;
+  const Note(this.text, {super.key, this.warn = false, this.action, this.onAction});
+
+  Widget _with(Widget text, Color ink) => action == null
+      ? text
+      : Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            text,
+            const SizedBox(height: 4),
+            TextButton(
+              onPressed: onAction,
+              style: TextButton.styleFrom(
+                foregroundColor: ink,
+                padding: EdgeInsets.zero,
+                minimumSize: Size(0, phone ? 40 : 28),
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+              child: Text(action!),
+            ),
+          ],
+        );
 
   @override
   Widget build(BuildContext context) {
@@ -637,9 +689,12 @@ class Note extends StatelessWidget {
           color: warn ? s.tertiaryContainer : s.secondaryContainer,
           borderRadius: BorderRadius.circular(16),
         ),
-        child: Text(
-          text,
-          style: TextStyle(fontSize: 14, height: 1.45, color: warn ? s.onTertiaryContainer : s.onSecondaryContainer),
+        child: _with(
+          Text(
+            text,
+            style: TextStyle(fontSize: 14, height: 1.45, color: warn ? s.onTertiaryContainer : s.onSecondaryContainer),
+          ),
+          warn ? s.onTertiaryContainer : s.onSecondaryContainer,
         ),
       );
     }
@@ -652,7 +707,7 @@ class Note extends StatelessWidget {
         borderRadius: BorderRadius.circular(8),
         border: Border.all(color: c.withValues(alpha: 0.25)),
       ),
-      child: Text(text, style: const TextStyle(fontSize: 13, height: 1.45)),
+      child: _with(Text(text, style: const TextStyle(fontSize: 13, height: 1.45)), p.accent),
     );
   }
 }
@@ -692,7 +747,7 @@ class _TileState extends State<Tile> {
         ? Colors.transparent
         : p.line;
     return AnimatedContainer(
-      duration: const Duration(milliseconds: 140),
+      duration: motion(context, 140),
       decoration: BoxDecoration(
         borderRadius: radius,
         boxShadow: [

@@ -14,6 +14,7 @@
 //    You should have received a copy of the GNU General Public License
 //    along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -45,6 +46,11 @@ abstract class SystemNet {
     if (Platform.isLinux) return LinuxNet(dataDir, user: user);
     return NoSystemNet();
   }
+}
+
+/// A system that can hold the Wi-Fi awake for a game itself (Android).
+abstract class WifiKeeper {
+  Future<void> keepWifiAwake(bool on);
 }
 
 /// For platforms where the app routes traffic itself (Android's VPN service) or the user only
@@ -388,11 +394,95 @@ class LinuxNet implements SystemNet {
   LinuxNet(String dataDir, {this.user}) : backup = Backup(dataDir);
 
   @override
-  Future<String?> tunBlocker(String xray) async =>
-      _isRoot() ? null : 'System-wide WARP needs the background service (Settings → Reinstall)';
+  Future<String?> tunBlocker(String xray) async {
+    if (!_isRoot()) return 'System-wide WARP needs the background service (Settings → Reinstall)';
+    _loosen();
+    return null;
+  }
 
+  // Some distributions drop what arrives on an interface the routes don't point to ("strict" reverse
+  // path filtering). With the tunnel as the default route that is every answer from the internet.
+  static File _rp(String link) => File('/proc/sys/net/ipv4/conf/$link/rp_filter');
+
+  void _loosen() {
+    try {
+      final all = _rp('all').readAsStringSync().trim();
+      final was = <String, String>{};
+      for (final d in Directory('/proc/sys/net/ipv4/conf').listSync()) {
+        final link = d.path.split('/').last;
+        if (link == 'all' || link == 'default' || link == 'lo' || link.startsWith('utun')) continue;
+        final own = _rp(link).readAsStringSync().trim();
+        if (own == '2' || (own != '1' && all != '1')) continue;
+        was[link] = own;
+        _rp(link).writeAsStringSync('2');
+      }
+      if (was.isEmpty) return;
+      final before = (backup.read()['rpfilter'] as Map?) ?? const {};
+      backup.take('rpfilter');
+      backup.keep('rpfilter', {...was, ...before});
+      Log.add('system', 'reverse path filter loosened on ${was.keys.join(', ')}, so answers get past the tunnel');
+    } catch (e) {
+      Log.add('system', 'could not loosen the reverse path filter: $e');
+    }
+  }
+
+  void _tighten(Map was) {
+    was.forEach((link, value) {
+      try {
+        _rp('$link').writeAsStringSync('$value');
+      } catch (_) {} // that interface is gone
+    });
+    backup.take('rpfilter');
+  }
+
+  // without systemd there is no systemd-resolved, and programs read /etc/resolv.conf themselves
+  late final bool _resolvConf = _isRoot() && !Directory('/run/systemd/system').existsSync();
+
+  // systemd-resolved accepts address:port; resolv.conf only knows port 53
   @override
-  int get dnsPort => 5354; // unprivileged; systemd-resolved accepts address:port
+  int get dnsPort => _resolvConf ? 53 : 5354;
+
+  static final _conf = File('/etc/resolv.conf');
+  static final _confBefore = File('/etc/resolv.conf.before-openair');
+  static const _confMark = '# Written by OpenAir while its DNS fix is on.';
+  Timer? _confWatch;
+
+  bool get _confOurs {
+    try {
+      return _conf.readAsStringSync().startsWith(_confMark);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  // The file, or the link it often is, is moved aside and moved back. NetworkManager and DHCP
+  // clients write it again whenever they please, so what they wrote last is what gets put back.
+  void _takeConf() {
+    if (_confOurs) return;
+    final keep = <String>[];
+    if (FileSystemEntity.typeSync(_conf.path, followLinks: false) != FileSystemEntityType.notFound) {
+      try {
+        keep.addAll(_conf.readAsLinesSync().where((l) => RegExp(r'^\s*(search|domain|options)\s').hasMatch(l)));
+      } catch (_) {}
+      _conf.renameSync(_confBefore.path);
+    }
+    final fresh = File('${_conf.path}.openair')
+      ..writeAsStringSync([_confMark, 'nameserver 127.0.0.1', ...keep, ''].join('\n'));
+    Process.runSync('chmod', ['644', fresh.path]);
+    fresh.renameSync(_conf.path);
+  }
+
+  void _giveBackConf() {
+    if (_confOurs) {
+      if (FileSystemEntity.typeSync(_confBefore.path, followLinks: false) != FileSystemEntityType.notFound) {
+        _confBefore.renameSync(_conf.path);
+      } else {
+        _conf.deleteSync();
+      }
+    } else if (FileSystemEntity.typeSync(_confBefore.path, followLinks: false) != FileSystemEntityType.notFound) {
+      _confBefore.deleteSync();
+    }
+  }
 
   String? _bus;
 
@@ -434,12 +524,30 @@ class LinuxNet implements SystemNet {
   }
 
   Future<String> _defaultLink() async {
-    final out = await run('ip', ['route', 'get', '1.1.1.1']);
-    return RegExp(r'dev (\S+)').firstMatch(out)?.group(1) ?? '';
+    final out = await run('ip', ['-4', 'route', 'show', 'default']);
+    final links = RegExp(r'dev (\S+)').allMatches(out).map((m) => m[1]!);
+    return links.where((l) => !l.startsWith('utun')).firstOrNull ?? ''; // utun: OpenAir's own tunnel
   }
 
   @override
   Future<void> setDns(bool on) async {
+    if (_resolvConf) {
+      _confWatch?.cancel();
+      if (on) {
+        backup.keep('resolvconf', true);
+        _takeConf();
+        _confWatch = Timer.periodic(const Duration(seconds: 5), (_) {
+          try {
+            _takeConf();
+          } catch (_) {}
+        });
+      } else {
+        _giveBackConf();
+        backup.take('resolvconf');
+      }
+      Log.add('system', on ? 'system DNS -> 127.0.0.1 in /etc/resolv.conf' : '/etc/resolv.conf put back');
+      return;
+    }
     final link = on ? await _defaultLink() : (backup.read()['dnslink'] as String? ?? await _defaultLink());
     if (link.isEmpty) throw StateError('no default network interface');
     if (on) {
@@ -456,7 +564,8 @@ class LinuxNet implements SystemNet {
   @override
   Future<void> restore() async {
     final m = backup.read();
-    if (m.containsKey('dnslink')) await setDns(false);
+    if (m.containsKey('dnslink') || m.containsKey('resolvconf')) await setDns(false);
     if (m.containsKey('proxy')) await setProxy(null, const []);
+    if (m['rpfilter'] is Map) _tighten(m['rpfilter'] as Map);
   }
 }

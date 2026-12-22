@@ -314,7 +314,7 @@ class WarpSettings {
   }
 }
 
-/// Windows: what happens while a game runs.
+/// What happens while a game runs. Each system does the parts it can (GamingHelp).
 class GamingSettings {
   bool enabled;
   List<String> games; // program file names added by the user, on top of the known ones
@@ -326,6 +326,8 @@ class GamingSettings {
   // a new UDP connection tries a few ports and keeps the one on the shortest path; Unblock's
   // packet helper does it, for as long as gaming mode is on
   bool fastRoute;
+  bool wifi; // stop the Wi-Fi from saving power or leaving the channel while a game runs
+  int forceUntil; // on without a game until then, in milliseconds since 1970; 0 for never
 
   GamingSettings({
     this.enabled = false,
@@ -336,6 +338,8 @@ class GamingSettings {
     this.mark = false,
     this.power = false,
     this.fastRoute = false,
+    this.wifi = false,
+    this.forceUntil = 0,
   }) : games = games ?? [];
 
   Map<String, dynamic> toJson() => {
@@ -347,6 +351,8 @@ class GamingSettings {
     'mark': mark,
     'power': power,
     'fastRoute': fastRoute,
+    'wifi': wifi,
+    'forceUntil': forceUntil,
   };
 
   factory GamingSettings.fromJson(Map<String, dynamic> j) => GamingSettings(
@@ -358,6 +364,139 @@ class GamingSettings {
     mark: j['mark'] ?? false,
     power: j['power'] ?? false,
     fastRoute: j['fastRoute'] ?? false,
+    wifi: j['wifi'] ?? false,
+    forceUntil: (j['forceUntil'] as num?)?.toInt() ?? 0,
+  );
+}
+
+/// "Always send this through ...". A site covers its subdomains. An app is a program's file name, a
+/// folder ending in a slash (which takes in the helper programs beside it), or an Android package.
+class Rule {
+  final bool app;
+  final String value;
+  final String name; // what to call an app
+  final String way; // warp | unblock | direct
+  const Rule({required this.app, required this.value, this.name = '', required this.way});
+
+  static const ways = ['warp', 'unblock', 'direct'];
+
+  String get label => name.isEmpty ? value : name;
+
+  Rule via(String way) => Rule(app: app, value: value, name: name, way: way);
+
+  /// What the user typed or pasted as a site or an IPv4 address, or null when it is neither.
+  static String? site(String text, {bool www = false}) {
+    var t = text.trim().toLowerCase().replaceFirst(RegExp(r'^[a-z][a-z0-9+.-]*://'), '');
+    t = t.split(RegExp(r'[/?#]')).first.split('@').last.replaceFirst(RegExp(r':\d+$'), '');
+    t = t.replaceFirst(RegExp(r'^(\*?\.)+'), '').replaceFirst(RegExp(r'\.$'), '');
+    if (!www && t.startsWith('www.') && t.split('.').length > 2) t = t.substring(4);
+    if (RegExp(r'^[0-9.]+$').hasMatch(t)) return InternetAddress.tryParse(t)?.address;
+    return RegExp(r'^([a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?\.)+[a-z0-9-]{2,63}$').hasMatch(t) && t.length < 254 ? t : null;
+  }
+
+  bool matches(String host) => !app && (host == value || host.endsWith('.$value'));
+
+  Map<String, dynamic> toJson() => {'app': app, 'value': value, if (name.isNotEmpty) 'name': name, 'way': way};
+
+  static Rule? fromJson(Object? j) {
+    if (j is! Map || j['value'] is! String || !ways.contains(j['way'])) return null;
+    return Rule(app: j['app'] == true, value: j['value'], name: '${j['name'] ?? ''}', way: j['way']);
+  }
+}
+
+/// A network OpenAir has been on, by what can be told about it without asking for the location.
+class KnownNetwork {
+  String name; // the user's own name for it
+  String kind; // wifi | cable | mobile
+  String ssid, gateway, mac, domain;
+  String action; // default | on | off | check
+
+  KnownNetwork({
+    this.name = '',
+    this.kind = 'wifi',
+    this.ssid = '',
+    this.gateway = '',
+    this.mac = '',
+    this.domain = '',
+    this.action = 'default',
+  });
+
+  String get label => name.isNotEmpty
+      ? name
+      : ssid.isNotEmpty
+      ? ssid
+      : kind == 'mobile'
+      ? 'Mobile data'
+      : '${kind == 'cable' ? 'Cable' : 'Wi-Fi'}${domain.isNotEmpty ? ' ($domain)' : gateway.isNotEmpty ? ' ($gateway)' : ''}';
+
+  /// A big network has many routers, so its own domain and the same address block count as well.
+  bool same(KnownNetwork o) {
+    if (kind == 'mobile' || o.kind == 'mobile') return kind == o.kind;
+    if (ssid.isNotEmpty && o.ssid.isNotEmpty) return ssid == o.ssid;
+    if (mac.isNotEmpty && mac == o.mac) return true;
+    String block(String ip) => ip.split('.').take(2).join('.');
+    if (domain.isNotEmpty && domain == o.domain) return block(gateway) == block(o.gateway);
+    return (mac.isEmpty || o.mac.isEmpty) && domain == o.domain && gateway == o.gateway && gateway.isNotEmpty;
+  }
+
+  Map<String, dynamic> toJson() => {
+    'name': name,
+    'kind': kind,
+    'ssid': ssid,
+    'gateway': gateway,
+    'mac': mac,
+    'domain': domain,
+    'action': action,
+  };
+
+  factory KnownNetwork.fromJson(Map j) => KnownNetwork(
+    name: '${j['name'] ?? ''}',
+    kind: '${j['kind'] ?? 'wifi'}',
+    ssid: '${j['ssid'] ?? ''}',
+    gateway: '${j['gateway'] ?? ''}',
+    mac: '${j['mac'] ?? ''}',
+    domain: '${j['domain'] ?? ''}',
+    action: const ['on', 'off', 'check'].contains(j['action']) ? j['action'] : 'default',
+  );
+}
+
+/// Connect and disconnect by themselves when the network changes.
+class AutoSettings {
+  bool enabled;
+  String unknown; // what to do on a network with no choice of its own: check | on | off
+  List<KnownNetwork> networks; // most recent first
+
+  AutoSettings({this.enabled = false, this.unknown = 'check', List<KnownNetwork>? networks}) : networks = networks ?? [];
+
+  static const actions = {'check': 'Connect if it blocks sites', 'on': 'Connect', 'off': 'Stay off'};
+
+  Map<String, dynamic> toJson() => {
+    'enabled': enabled,
+    'unknown': unknown,
+    'networks': [for (final n in networks) n.toJson()],
+  };
+
+  factory AutoSettings.fromJson(Map j) => AutoSettings(
+    enabled: j['enabled'] ?? false,
+    unknown: actions.containsKey(j['unknown']) ? j['unknown'] : 'check',
+    networks: [for (final n in j['networks'] as List? ?? const []) if (n is Map) KnownNetwork.fromJson(n)],
+  );
+}
+
+/// A proxy on the local network, so a console or a TV can use this device's connection.
+class ShareSettings {
+  bool enabled;
+  int port;
+  List<String> allowed; // addresses of the devices that may use it
+
+  ShareSettings({this.enabled = false, this.port = 8118, List<String>? allowed}) : allowed = allowed ?? [];
+
+  Map<String, dynamic> toJson() => {'enabled': enabled, 'port': port, 'allowed': allowed};
+
+  factory ShareSettings.fromJson(Map j) => ShareSettings(
+    enabled: j['enabled'] ?? false,
+    port: ((j['port'] as num?)?.toInt() ?? 8118).clamp(1024, 65000),
+    allowed: (j['allowed'] as List?)?.whereType<String>().toList(),
   );
 }
 
@@ -367,11 +506,26 @@ class Settings {
   UnblockSettings unblock;
   WarpSettings warp;
   GamingSettings gaming;
+  List<Rule> rules;
+  AutoSettings auto;
+  ShareSettings share;
+  int pausedUntil; // off for now, and on again then, in milliseconds since 1970; 0 when not paused
 
-  Settings({String? mode, UnblockSettings? unblock, WarpSettings? warp, GamingSettings? gaming})
-    : unblock = unblock ?? UnblockSettings(),
+  Settings({
+    String? mode,
+    UnblockSettings? unblock,
+    WarpSettings? warp,
+    GamingSettings? gaming,
+    List<Rule>? rules,
+    AutoSettings? auto,
+    ShareSettings? share,
+    this.pausedUntil = 0,
+  }) : unblock = unblock ?? UnblockSettings(),
       warp = warp ?? WarpSettings(),
       gaming = gaming ?? GamingSettings(),
+      rules = rules ?? [],
+      auto = auto ?? AutoSettings(),
+      share = share ?? ShareSettings(),
       mode = mode ?? (backupDefault ? 'backup' : 'unblock');
 
   /// Where Unblock can hand what it can't open to WARP.
@@ -385,14 +539,22 @@ class Settings {
 
   /// Turns the chosen mode on, or everything off. A mode is just a set of the switches underneath.
   void connect(bool on) {
+    pausedUntil = 0;
     unblock.enabled = on && mode != 'warp';
     warp.enabled = on && mode == 'warp';
     if (mode != 'warp') unblock.warpFallback = mode == 'backup';
   }
 
+  void pause(Duration d) {
+    connect(false);
+    pausedUntil = DateTime.now().add(d).millisecondsSinceEpoch;
+  }
+
   void setMode(String m) {
     mode = m == 'backup' && !backupAvailable ? 'unblock' : m;
+    final until = pausedUntil;
     connect(connected);
+    pausedUntil = until;
   }
 
   /// A switch for just Unblock or just WARP, as the tray and the quick tiles have: on picks a mode that uses it.
@@ -406,6 +568,10 @@ class Settings {
     'unblock': unblock.toJson(),
     'warp': warp.toJson(),
     'gaming': gaming.toJson(),
+    'rules': [for (final r in rules) r.toJson()],
+    'auto': auto.toJson(),
+    'share': share.toJson(),
+    'pausedUntil': pausedUntil,
   };
 
   factory Settings.fromJson(Map<String, dynamic> j) {
@@ -425,8 +591,24 @@ class Settings {
       unblock: unblock,
       warp: WarpSettings.fromJson(w),
       gaming: GamingSettings.fromJson(Map<String, dynamic>.from(j['gaming'] ?? {})),
+      rules: [for (final r in j['rules'] as List? ?? const []) ?Rule.fromJson(r)],
+      auto: AutoSettings.fromJson(j['auto'] as Map? ?? const {}),
+      share: ShareSettings.fromJson(j['share'] as Map? ?? const {}),
+      pausedUntil: (j['pausedUntil'] as num?)?.toInt() ?? 0,
     );
   }
 
   Settings copy() => Settings.fromJson(toJson());
+
+  /// Become [o].
+  void take(Settings o) {
+    mode = o.mode;
+    unblock = o.unblock;
+    warp = o.warp;
+    gaming = o.gaming;
+    rules = o.rules;
+    auto = o.auto;
+    share = o.share;
+    pausedUntil = o.pausedUntil;
+  }
 }

@@ -14,12 +14,12 @@
 //    You should have received a copy of the GNU General Public License
 //    along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:openair_engine/openair_engine.dart';
 
 import '../core/app_state.dart';
+import 'motion.dart';
 import 'status.dart';
 import 'theme.dart';
 import 'widgets.dart';
@@ -29,18 +29,13 @@ class Mode {
   final IconData icon;
   const Mode(this.id, this.title, this.icon, this.about);
 
-  // on a PC the backup is a proxy, and only programs that follow the system proxy pass through it
-  static final _pc = Platform.isWindows || Platform.isLinux;
-
   static final all = [
     Mode('unblock', 'Unblock', Icons.bolt_rounded, 'Opens blocked sites and apps over your own connection. The fastest.'),
     Mode(
       'backup',
       'Unblock with WARP backup',
       Icons.alt_route_rounded,
-      _pc
-          ? 'Unblock first. In browsers and other programs that follow the system proxy, whatever it can\'t open goes through WARP.'
-          : 'Unblock first. Whatever it can\'t open goes through WARP by itself.',
+      'Unblock first. Whatever it can\'t open goes through WARP by itself.',
     ),
     Mode('warp', 'WARP', Icons.cloud_rounded, 'Everything goes through Cloudflare. Opens the most, a little slower.'),
   ];
@@ -51,15 +46,40 @@ class Mode {
   ];
 }
 
-/// The one switch: starts whichever mode is picked, or stops everything.
-class PowerButton extends StatelessWidget {
+/// The one switch: starts whichever mode is picked, or stops everything. A single ring runs out from
+/// it at the moment the connection is up.
+class PowerButton extends StatefulWidget {
   final double size;
   const PowerButton({super.key, this.size = 72});
+
+  @override
+  State<PowerButton> createState() => _PowerButtonState();
+}
+
+class _PowerButtonState extends State<PowerButton> with SingleTickerProviderStateMixin {
+  late final _ring = AnimationController(vsync: this, duration: const Duration(milliseconds: 750));
+  String? _was;
+  bool _down = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final state = overallState(AppScope.of(context));
+    if (state == 'on' && _was != null && _was != 'on' && !MediaQuery.disableAnimationsOf(context)) _ring.forward(from: 0);
+    _was = state;
+  }
+
+  @override
+  void dispose() {
+    _ring.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
     final a = AppScope.of(context);
     final p = Palette.of(context);
+    final size = widget.size;
     final state = overallState(a);
     final on = a.settings.connected;
     final busy = state == 'starting';
@@ -71,6 +91,7 @@ class PowerButton extends StatelessWidget {
     };
     final solid = on && !busy;
     final halo = size * 0.11;
+    final change = motion(context, 260);
     return Semantics(
       button: true,
       label: on ? 'Disconnect' : 'Connect',
@@ -80,42 +101,131 @@ class PowerButton extends StatelessWidget {
           dimension: size + halo * 2,
           child: Stack(
             alignment: Alignment.center,
+            clipBehavior: Clip.none,
             children: [
+              AnimatedBuilder(
+                animation: _ring,
+                builder: (_, _) => _ring.isAnimating
+                    ? CustomPaint(
+                        size: Size.square(size),
+                        painter: _Ring(Curves.easeOutCubic.transform(_ring.value), p.accent, size * 0.3),
+                      )
+                    : const SizedBox.shrink(),
+              ),
               AnimatedContainer(
-                duration: const Duration(milliseconds: 260),
+                duration: motion(context, 420),
+                curve: Curves.easeOutBack,
                 width: size + (solid ? halo * 2 : 0),
                 height: size + (solid ? halo * 2 : 0),
                 decoration: BoxDecoration(shape: BoxShape.circle, color: fill.withValues(alpha: solid ? 0.16 : 0)),
               ),
-              Material(
-                color: solid ? fill : p.card,
-                shape: CircleBorder(
-                  side: BorderSide(color: solid ? Colors.transparent : (busy ? p.line : p.idle), width: 1.5),
-                ),
-                elevation: solid ? 0 : 1,
-                shadowColor: Colors.black.withValues(alpha: 0.35),
-                clipBehavior: Clip.antiAlias,
-                child: InkWell(
-                  onTap: () => a.change((s) => s.connect(!on)),
-                  child: SizedBox.square(
-                    dimension: size,
-                    child: Icon(
-                      Icons.power_settings_new_rounded,
-                      size: size * 0.44,
-                      color: solid ? onAccent(context) : (busy ? p.accent : p.muted),
+              AnimatedScale(
+                scale: _down ? 0.95 : 1,
+                duration: motion(context, 110),
+                curve: Curves.easeOut,
+                child: AnimatedContainer(
+                  duration: change,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: solid ? fill : p.card,
+                    border: Border.all(color: solid ? fill : (busy ? p.line : p.idle), width: 1.5),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withValues(alpha: solid ? 0 : 0.12),
+                        blurRadius: 2,
+                        offset: const Offset(0, 1),
+                      ),
+                    ],
+                  ),
+                  child: Material(
+                    type: MaterialType.transparency,
+                    shape: const CircleBorder(),
+                    clipBehavior: Clip.antiAlias,
+                    child: InkWell(
+                      onTap: () => a.change((s) => s.connect(!on)),
+                      onHighlightChanged: (v) => setState(() => _down = v),
+                      child: SizedBox.square(
+                        dimension: size - 3,
+                        child: TweenAnimationBuilder<Color?>(
+                          tween: ColorTween(end: solid ? onAccent(context) : (busy ? p.accent : p.muted)),
+                          duration: change,
+                          builder: (_, ink, _) => Icon(Icons.power_settings_new_rounded, size: size * 0.44, color: ink),
+                        ),
+                      ),
                     ),
                   ),
                 ),
               ),
-              if (busy)
-                IgnorePointer(
-                  child: SizedBox.square(
-                    dimension: size,
-                    child: CircularProgressIndicator(strokeWidth: 2.5, color: p.accent),
-                  ),
+              IgnorePointer(
+                child: AnimatedSwitcher(
+                  duration: motion(context, 200),
+                  child: busy
+                      ? SizedBox.square(
+                          dimension: size,
+                          child: CircularProgressIndicator(strokeWidth: 2.5, color: p.accent),
+                        )
+                      : const SizedBox.shrink(),
                 ),
+              ),
             ],
           ),
+        ),
+      ),
+    );
+  }
+}
+
+class _Ring extends CustomPainter {
+  final double t, reach;
+  final Color color;
+  _Ring(this.t, this.color, this.reach);
+
+  @override
+  void paint(Canvas canvas, Size size) => canvas.drawCircle(
+    size.center(Offset.zero),
+    size.width / 2 + reach * t,
+    Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2.5 * (1 - t) + 0.5
+      ..color = color.withValues(alpha: 0.55 * (1 - t)),
+  );
+
+  @override
+  bool shouldRepaint(_Ring old) => old.t != t || old.color != color;
+}
+
+/// Off for a while, then on again by itself.
+class PauseButton extends StatelessWidget {
+  final Color? color;
+  const PauseButton({super.key, this.color});
+
+  static const lengths = {5: '5 minutes', 15: '15 minutes', 60: '1 hour', 180: '3 hours'};
+
+  @override
+  Widget build(BuildContext context) {
+    final a = AppScope.of(context);
+    final ink = color ?? Palette.of(context).muted;
+    return PopupMenuButton<int>(
+      tooltip: 'Pause for a while',
+      position: PopupMenuPosition.under,
+      onSelected: (m) => a.change((s) => s.pause(Duration(minutes: m))),
+      itemBuilder: (_) => [
+        for (final e in lengths.entries)
+          PopupMenuItem(
+            value: e.key,
+            height: phone ? 48 : 34,
+            child: Text('Pause for ${e.value}', style: TextStyle(fontSize: phone ? 15 : 13)),
+          ),
+      ],
+      child: Padding(
+        padding: EdgeInsets.symmetric(horizontal: phone ? 14 : 8, vertical: phone ? 10 : 6),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.pause_rounded, size: phone ? 20 : 16, color: ink),
+            const SizedBox(width: 5),
+            Text('Pause', style: TextStyle(fontSize: phone ? 14 : 13, fontWeight: FontWeight.w500, color: ink)),
+          ],
         ),
       ),
     );
@@ -228,7 +338,7 @@ class _Radio extends StatelessWidget {
   Widget build(BuildContext context) {
     final d = phone ? 22.0 : 17.0;
     return AnimatedContainer(
-      duration: const Duration(milliseconds: 140),
+      duration: motion(context, 140),
       width: d,
       height: d,
       decoration: BoxDecoration(

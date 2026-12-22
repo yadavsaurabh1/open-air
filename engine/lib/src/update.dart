@@ -255,7 +255,7 @@ class Updater {
 
   /// The macOS and Linux service: swap the engine and its helpers in [binDir] for those of release
   /// [version], taken out of the app's own package. That is usually downloaded already, because the
-  /// app updated itself from it a moment ago. Whoever runs the service (launchd, systemd) starts the
+  /// app updated itself from it a moment ago. Whoever runs the service (launchd, systemd or another init) starts the
   /// new engine once this one exits.
   Future<void> installEngine(String version, String binDir) async {
     final m = await manifest(version);

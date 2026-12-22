@@ -46,7 +46,7 @@ class DesktopShell {
   final AppState app;
   tray.TrayIcon? _icon;
   late final tray.Menu _menu;
-  late final tray.MenuItem _status, _speed, _connect, _reconnect, _login;
+  late final tray.MenuItem _status, _speed, _connect, _pause, _reconnect, _login;
   final _modes = <String, tray.MenuItem>{};
   final _items = <tray.MenuItem>[];
   String _iconKey = '';
@@ -115,6 +115,7 @@ class DesktopShell {
     _status = _item('', enabled: false);
     _speed = _item('', enabled: false);
     _connect = _item('Connect', onTap: () => app.change((s) => s.connect(!s.connected)));
+    _pause = _item('Pause for 15 minutes', onTap: () => app.change((s) => s.pause(const Duration(minutes: 15))));
     for (final m in Mode.available) {
       _modes[m.id] = _item(m.title, type: tray.MenuItemType.radio, onTap: () => app.change((s) => s.setMode(m.id)))
         ..radioGroup = 1;
@@ -134,6 +135,7 @@ class DesktopShell {
       ..addItem(_speed)
       ..addSeparator()
       ..addItem(_connect)
+      ..addItem(_pause)
       ..addItem(_reconnect)
       ..addSeparator();
     for (final m in _modes.values) {
@@ -200,6 +202,7 @@ class DesktopShell {
     _speed.label = t == null ? 'No traffic counted while off' : '↓ ${dataSize(t['down'] ?? 0)}/s    ↑ ${dataSize(t['up'] ?? 0)}/s';
     _connect.label = s.connected ? 'Disconnect' : 'Connect with ${modeShort[s.mode]}';
     _connect.isEnabled = ready;
+    _pause.isEnabled = ready && s.connected;
     for (final e in _modes.entries) {
       e.value.state = e.key == s.mode ? tray.MenuItemState.checked : tray.MenuItemState.unchecked;
       e.value.isEnabled = ready;

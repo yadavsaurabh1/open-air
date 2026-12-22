@@ -18,6 +18,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/app_state.dart';
+import '../shell.dart';
 import '../theme.dart';
 import '../widgets.dart';
 
@@ -57,6 +58,7 @@ class _LogPageState extends State<LogPage> {
             },
             child: const Text('Copy'),
           ),
+          TextButton(onPressed: () => Shell.go(context, Spot.report), child: const Text('Report a problem')),
         ],
       ),
       children: [

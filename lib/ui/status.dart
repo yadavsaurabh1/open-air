@@ -93,14 +93,22 @@ String overallHead(AppState a) => switch (overallState(a)) {
   'starting' => 'Connecting…',
   'failed' => 'Something needs a look',
   'waiting' => 'No network',
-  _ => 'Not connected',
+  _ => a.pausedUntil == null ? 'Not connected' : 'Paused',
 };
+
+/// Under the button while everything is off.
+String offLine(AppState a, String press) {
+  final t = a.pausedUntil;
+  if (t == null) return '$press to start ${modeNames[a.settings.mode]}.';
+  final left = t.difference(DateTime.now()).inSeconds;
+  return '${modeShort[a.settings.mode]} comes back ${left < 60 ? 'in less than a minute' : 'in ${(left / 60).ceil()} min'}. $press for now.';
+}
 
 String overallLine(AppState a) {
   if (!a.online) return 'No network connection';
   final s = a.settings;
   if (s.warp.enabled && !s.unblock.enabled) return warpLine(a);
-  if (!s.unblock.enabled) return 'Everything is off';
+  if (!s.unblock.enabled) return a.pausedUntil == null ? 'Everything is off' : 'Back on in ${(a.pausedUntil!.difference(DateTime.now()).inSeconds / 60).ceil()} min';
   final u = switch (unblockState(a)) {
     'on' => 'Unblocking',
     'failed' => 'Unblock failed',

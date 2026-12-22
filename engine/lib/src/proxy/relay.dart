@@ -19,6 +19,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import '../dns/probe.dart' show directSource;
 import '../log.dart';
 
 /// The WARP backup on Windows and Linux, where Unblock works on packets and there is no proxy of
@@ -148,7 +149,7 @@ class Relay {
     try {
       if (through == null) {
         // with a backup waiting, long enough for one lost SYN to be sent again and no longer
-        s = await Socket.connect(host, port, timeout: Duration(milliseconds: warp != null ? 2000 : 10000));
+        s = await Socket.connect(host, port, sourceAddress: directSource, timeout: Duration(milliseconds: warp != null ? 2000 : 10000));
         s.setOption(SocketOption.tcpNoDelay, true);
         return (_track(s), false);
       }

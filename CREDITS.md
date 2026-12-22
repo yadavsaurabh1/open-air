@@ -20,6 +20,8 @@ These programs are downloaded or built by `tools/fetch_helpers.sh` and `tools/fe
 ## Services
 
 - [Cloudflare WARP](https://one.one.one.one) (Cloudflare). This is the free WARP network. OpenAir registers device accounts through Cloudflare's public client API and is bound by [Cloudflare's terms](https://www.cloudflare.com/application/terms/). OpenAir is not made or endorsed by Cloudflare.
+- [Cloudflare Speed Test](https://speed.cloudflare.com) (Cloudflare): the servers behind OpenAir's speed test.
+- [LibreSpeed](https://librespeed.org): the public list of volunteer test servers you can pick from.
 
 ## Projects OpenAir learned from
 
@@ -29,6 +31,7 @@ These programs are downloaded or built by `tools/fetch_helpers.sh` and `tools/fe
 - [wgcf](https://github.com/ViRb3/wgcf) (ViRb3, MIT): how a WARP device account is registered.
 - [AmneziaWG](https://github.com/amnezia-vpn/amneziawg-go) (Amnezia, MIT): the junk packet and I1–I5 signature packet formats behind the disguises.
 - [WireGuard](https://www.wireguard.com) (Jason A. Donenfeld): the tunnel protocol. OpenAir's handshake probe follows the protocol paper. "WireGuard" is a registered trademark of Jason A. Donenfeld.
+- [@cloudflare/speedtest](https://github.com/cloudflare/speedtest) (Cloudflare, MIT): how the speed test grows its transfers and how it scores a connection for streaming, games and calls.
 - [Tranco](https://tranco-list.eu) (Le Pochat et al.): the ranked site list used to test what a filter blocks.
 
 ## Libraries

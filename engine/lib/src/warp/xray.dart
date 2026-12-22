@@ -19,6 +19,8 @@ import '../traffic.dart';
 import 'dart:convert';
 import 'dart:io';
 
+import '../proxy/front.dart' show plainSign;
+import '../proxy/rules.dart';
 import '../settings.dart';
 import 'account.dart';
 import 'masque.dart';
@@ -183,6 +185,9 @@ const vpnDnsRule = {
 /// the tunnel's packets never loop back in. Local networks and [exclude]d apps go around WARP.
 /// [masque]: the tunnel is usque's SOCKS port, not a WireGuard peer. usque is its own program, so
 /// on a TUN its packets to Cloudflare are sent around the tunnel by address.
+/// [rules]: the user's own, for what the whole device sends: the TUN, or on Android a port of its own
+/// ([devicePort]), so the plain one stays all WARP. [unblockPort]: the split proxy, where there is one;
+/// otherwise Unblock works on what leaves the computer.
 Future<Map<String, dynamic>> xrayConfig(
   WarpAccount? a,
   WarpSettings w,
@@ -192,9 +197,14 @@ Future<Map<String, dynamic>> xrayConfig(
   WarpAccount? exit,
   bool tun = false,
   (MasqueAccount, int)? masque,
+  List<Rule> rules = const [],
+  int? devicePort,
+  int? unblockPort,
   bool? android,
 }) async {
   android ??= Platform.isAndroid;
+  final device = [if (tun) 'tun', if (devicePort != null) 'device'];
+  final sorts = rules.isNotEmpty && device.isNotEmpty;
   final noises = masque != null ? const <Map<String, String>>[] : await xrayNoises(noise);
   final out = exit != null ? 'exit' : 'warp';
   return {
@@ -208,6 +218,15 @@ Future<Map<String, dynamic>> xrayConfig(
         'protocol': 'socks',
         'settings': {'udp': true},
       },
+      if (devicePort != null)
+        {
+          'tag': 'device',
+          'listen': '127.0.0.1',
+          'port': devicePort,
+          'protocol': 'socks',
+          'settings': {'udp': true},
+          'sniffing': sniffing,
+        },
       if (tun)
         {
           'tag': 'tun',
@@ -218,6 +237,7 @@ Future<Map<String, dynamic>> xrayConfig(
             'autoSystemRoutingTable': ['0.0.0.0/0', '::/0'],
             'autoOutboundsInterface': 'auto',
           },
+          if (sorts) 'sniffing': sniffing,
         },
     ],
     'outbounds': [
@@ -235,11 +255,31 @@ Future<Map<String, dynamic>> xrayConfig(
       else
         _wg('warp', a!, endpoint, w.mtu, noise: noises),
       {'tag': 'direct', 'protocol': 'freedom'},
+      if (sorts) ...[
+        {
+          'tag': 'plain',
+          'protocol': 'freedom',
+          if (plainSign().isNotEmpty) 'streamSettings': {'sockopt': plainSign()},
+        },
+        if (unblockPort != null)
+          {
+            'tag': 'unblock',
+            'protocol': 'socks',
+            'settings': {
+              'servers': [
+                {'address': '127.0.0.1', 'port': unblockPort},
+              ],
+            },
+          },
+      ],
       if (android) vpnDnsOutbound,
     ],
     'routing': {
       'rules': [
-        if (android) vpnDnsRule,
+        if (android) ...[
+          vpnDnsRule,
+          if (devicePort != null) {...vpnDnsRule, 'inboundTag': ['device']},
+        ],
         if (tun && masque != null)
           {
             'inboundTag': ['tun'],
@@ -256,10 +296,20 @@ Future<Map<String, dynamic>> xrayConfig(
           {
             'inboundTag': ['tun'],
             'process': w.exclude,
-            'outboundTag': 'direct',
+            'outboundTag': sorts ? 'plain' : 'direct',
           },
+        if (sorts) ...[
+          {'inboundTag': device, 'ip': privateRanges, 'outboundTag': 'direct'},
+          ...ruleRouting(
+            rules,
+            inbounds: device,
+            apps: !android,
+            out: {'warp': out, 'direct': 'plain', 'unblock': unblockPort != null ? 'unblock' : 'direct'},
+            udpOut: {'warp': out, 'direct': 'plain', 'unblock': 'direct'},
+          ),
+        ],
         {
-          'inboundTag': ['socks', 'tun'],
+          'inboundTag': ['socks', ...device],
           'outboundTag': out,
         },
       ],

@@ -16,6 +16,7 @@
 
 package app.openair.openair
 
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.net.VpnService
@@ -25,6 +26,7 @@ import io.flutter.embedding.engine.FlutterEngine
 
 class MainActivity : FlutterActivity() {
     private var pending: ((Boolean) -> Unit)? = null
+    private var saving: Pair<String, (String?, Boolean) -> Unit>? = null
 
     override fun provideFlutterEngine(context: Context): FlutterEngine = Bridge.engine(context)
 
@@ -46,6 +48,8 @@ class MainActivity : FlutterActivity() {
         // the answer can't reach this activity any more; waiting on it would hold up the engine
         pending?.invoke(false)
         pending = null
+        saving?.second?.invoke(null, false)
+        saving = null
         if (Bridge.activity === this) Bridge.activity = null
         super.onDestroy()
     }
@@ -64,6 +68,19 @@ class MainActivity : FlutterActivity() {
         startActivityForResult(intent, ASK_VPN)
     }
 
+    /** Android's own "save as" screen. [done] gets an error, or whether it was saved. */
+    fun saveText(name: String, type: String, text: String, done: (String?, Boolean) -> Unit) {
+        saving?.second?.invoke(null, false)
+        saving = text to done
+        val ask = Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(type).putExtra(Intent.EXTRA_TITLE, name)
+        try {
+            startActivityForResult(ask, SAVE_TEXT)
+        } catch (_: ActivityNotFoundException) {
+            saving = null
+            done("This device has no app to save files with", false)
+        }
+    }
+
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
@@ -71,10 +88,23 @@ class MainActivity : FlutterActivity() {
             pending?.invoke(resultCode == RESULT_OK)
             pending = null
         }
+        if (requestCode == SAVE_TEXT) {
+            val (text, done) = saving ?: return
+            saving = null
+            val to = data?.data
+            if (resultCode != RESULT_OK || to == null) return done(null, false)
+            try {
+                contentResolver.openOutputStream(to, "wt")!!.use { it.write(text.toByteArray()) }
+                done(null, true)
+            } catch (e: Exception) {
+                done(e.message ?: "Android would not write the file", false)
+            }
+        }
     }
 
     companion object {
         const val TURN_ON = "turnOn"
         private const val ASK_VPN = 47
+        private const val SAVE_TEXT = 48
     }
 }

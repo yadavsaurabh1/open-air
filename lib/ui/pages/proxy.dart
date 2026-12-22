@@ -151,7 +151,10 @@ class ProxyPage extends StatelessWidget {
             footer:
                 'Each connection tries Unblock first. If the filter stops it, the same request goes through WARP '
                 'instead, and that place uses WARP for the next half hour. What Unblock opens is not affected.'
-                '${Platform.isWindows || Platform.isLinux ? ' This covers browsers and other programs that follow the system proxy. Games stay on Unblock alone.' : ''}',
+                '${Platform.isWindows ? ' On this PC that covers every program, games and launchers too. A server that never answers moves to WARP '
+                    'about 3 seconds in. Game traffic over UDP, such as matches and voice audio, stays on Unblock.' : ''}'
+                '${Platform.isLinux ? ' On this PC that covers every program, games and launchers too. When a server never answers, the program\'s '
+                    'next try goes through WARP. Game traffic over UDP, such as matches and voice audio, stays on Unblock.' : ''}',
             children: [
               SwitchRow(
                 title: 'Send it through WARP',

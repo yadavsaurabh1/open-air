@@ -99,7 +99,7 @@ class SettingsPage extends StatelessWidget {
                 'A scheduled task, "OpenAir Engine", that starts at sign-in as administrator. It needs that to '
                     'change network settings and carry WARP for the whole PC.',
               _ =>
-                'A systemd service, openair-engine, installed in /opt/openair. It runs as root to change DNS, '
+                'A root service, openair-engine, installed in /opt/openair. It needs root to change DNS, '
                     'disguise every program\'s packets and carry WARP for the whole PC.',
             },
             children: [

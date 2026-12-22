@@ -24,6 +24,26 @@ Steam, Epic, Riot, Roblox and most of the web come back with just this.
 
 Both switches can cover the whole device, or only the apps you point at OpenAir's proxy port.
 
+## Tools
+
+**Speed test** works like speed.cloudflare.com and uses the same servers: download, upload, latency (idle and while the line is busy), jitter, packet loss, and what that is good enough for. You can test through Unblock, WARP or the plain network, or compare them in one go. If you want a server in a certain place, pick one from [LibreSpeed](https://librespeed.org)'s list or type the address of your own.
+
+**Gaming mode** notices a game starting and gets everything else out of its way: background programs step back, the computer stops saving power and the Wi-Fi stops napping. With Unblock on, it also looks for the shortest way out of the network for the game's connections. What it can do depends on the system, and the page shows only what yours allows.
+
+**Site check** tells you whether a site is blocked, and what opens it.
+
+**Advanced** holds what most people never need:
+
+- Rules send a site or an app through WARP, Unblock or neither, in every mode. (On Android an app can only be left out, because Android doesn't say which app a connection belongs to.)
+- Connect by network turns OpenAir on where the network blocks things and off at home. It knows networks by their router, so it never asks for your location.
+- Share with other devices gives a console, a TV or another phone a proxy to use. Only devices you allow get through.
+- Find what works tries each Unblock method on a list of sites and keeps the best one.
+- Outages says when the network itself is down, and keeps a history.
+- Report a problem puts the log and settings in one text with keys, names, addresses and sites taken out, and shows it to you first.
+- A settings file, to move to another device or go back later.
+
+You can also pause OpenAir for a while, and check your ping to the usual game servers from Gaming mode.
+
 ## Under the hood
 
 The app is the face. The real work happens in a small engine that the app talks to over a token-protected HTTP API on `127.0.0.1:47853`. Where that engine lives depends on the platform.
@@ -32,7 +52,7 @@ The app is the face. The real work happens in a small engine that the app talks 
 | --- | --- | --- |
 | macOS | A root LaunchDaemon (`app.openair.engine`). It asks for your admin password once. | System proxy and DNS on every network service |
 | Windows | A scheduled task that runs as administrator at logon. It asks for permission once. | Unblock works on every program's packets through `openair-divert` (WinDivert); WARP uses a system-wide tunnel |
-| Linux | A root systemd service (`openair-engine`), installed in `/opt/openair`. It asks for your password once. | Unblock works on every program's packets through `openair-divert` (NFQUEUE), falling back to GNOME proxy settings; DNS through systemd-resolved; WARP uses a system-wide tunnel |
+| Linux | A root service (`openair-engine`), installed in `/opt/openair`, under systemd, OpenRC, runit, dinit, s6 or SysV init. It asks for your password once. | Unblock works on every program's packets through `openair-divert` (NFQUEUE), falling back to GNOME proxy settings; DNS through systemd-resolved, or `/etc/resolv.conf` without systemd; WARP uses a system-wide tunnel |
 | Android | A background isolate in the app | A VPN that hands all traffic to the engine through hev-socks5-tunnel |
 
 On Android there are Quick Settings tiles for both switches, so you don't even have to open the app.
@@ -85,6 +105,10 @@ dart run bin/openair_engine.dart serve --port 47900 --token dev \
 
 `--no-system` keeps your real proxy and DNS settings untouched while you experiment. To point the app at it, set `OPENAIR_ENGINE=http://127.0.0.1:47900` and `OPENAIR_TOKEN=dev`.
 
+### Problem reports
+
+The app sends reports to a small Cloudflare Worker that lives in its own repo. Build with `--dart-define=OPENAIR_REPORT_URL=https://your-worker.workers.dev` to point it at yours. Without that the Send button isn't there, and reports can only be saved or copied.
+
 ## When WARP won't register
 
 OpenAir makes a WARP account for you. It tries through the WARP tunnel first, then directly, then through the split proxy. Some networks block registration on every one of those routes. If yours does, hop on an unfiltered connection once (a phone hotspot is fine), register, and switch back. The account keeps working on the filtered network. You can also import a WireGuard profile from another WARP app.
@@ -95,7 +119,12 @@ OpenAir doesn't collect anything about you or send it anywhere. There are no ana
 
 - Cloudflare, when WARP registers an account, scans for servers, connects, or checks where you landed
 - the encrypted DNS resolvers you pick
-- the sites you test on the Check page
+- the sites you test on the Site check page
+- Cloudflare's speed test servers, or the LibreSpeed server you picked, while a speed test runs, and librespeed.org for the list when you open it
+- Google, Microsoft and Mozilla's connectivity test pages, to tell whether the network is up
+- Amazon's ping servers, while the Server ping page is open
+- a handful of often blocked sites (Reddit, Steam and the like), only if you use Connect by network or Find what works
+- the report server, only when you press Send on a problem report
 
 ## Credits and license
 

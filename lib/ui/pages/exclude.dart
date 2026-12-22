@@ -21,6 +21,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/app_state.dart';
+import '../../core/apps.dart';
 import '../../core/host.dart';
 import '../theme.dart';
 import '../widgets.dart';
@@ -35,9 +36,8 @@ class ExcludePage extends StatefulWidget {
 }
 
 class _ExcludePageState extends State<ExcludePage> {
-  List<(String id, String name)>? _apps;
-  final _bundles = <String, String>{}; // macOS: program name to its .app
-  Set<String> _running = {};
+  List<PickApp>? _apps;
+  final _chosen = <String, String>{}; // macOS: picked by hand, program name to its .app
   String _search = '';
 
   @override
@@ -47,84 +47,11 @@ class _ExcludePageState extends State<ExcludePage> {
   }
 
   Future<void> _load() async {
-    final apps = Platform.isAndroid ? await _androidApps() : await _runningPrograms();
+    final apps = await pickableApps();
     if (mounted) setState(() => _apps = apps);
   }
 
-  Future<List<(String, String)>> _androidApps() async {
-    final list = await AndroidHost.channel.invokeListMethod<Map>('apps') ?? [];
-    return [for (final m in list) ('${m['id']}', '${m['name']}')];
-  }
-
-  /// Names as Xray sees them: the program file name (without .exe on Windows).
-  Future<List<(String, String)>> _runningPrograms() async {
-    final names = <String>{};
-    try {
-      if (Platform.isWindows) {
-        final r = await Process.run('tasklist', ['/fo', 'csv', '/nh']);
-        for (final line in '${r.stdout}'.split('\n')) {
-          final m = RegExp(r'^"([^"]+)"').firstMatch(line.trim());
-          if (m != null) names.add(m[1]!.replaceAll(RegExp(r'\.exe$', caseSensitive: false), ''));
-        }
-      } else if (Platform.isMacOS) {
-        final r = await Process.run('ps', ['-axo', 'comm=']);
-        for (final path in '${r.stdout}'.split('\n')) {
-          if (!path.contains('.app/Contents/')) continue;
-          final name = path.trim().split('/').last;
-          names.add(name);
-          _bundles[name] = path.substring(0, path.indexOf('.app/Contents/') + 4);
-        }
-      } else {
-        final r = await Process.run('ps', ['-eo', 'comm=']);
-        names.addAll('${r.stdout}'.split('\n').map((s) => s.trim()).where((s) => s.isNotEmpty));
-      }
-    } catch (_) {}
-    _running = {...names};
-    if (Platform.isMacOS) {
-      for (final app in await _installedApps()) {
-        final name = _program(app);
-        if (names.add(name)) _bundles[name] = app;
-      }
-    }
-    final sorted = names.toList()..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
-    return [for (final n in sorted) (n, n)];
-  }
-
-  // Every .app in the usual folders, one level of subfolders included (Utilities and the like).
-  Future<List<String>> _installedApps() async {
-    final found = <String>[];
-    final home = Platform.environment['HOME'];
-    for (final root in ['/Applications', '/System/Applications', if (home != null) '$home/Applications']) {
-      try {
-        await for (final e in Directory(root).list()) {
-          if (e is! Directory) continue;
-          if (e.path.endsWith('.app')) {
-            found.add(e.path);
-          } else {
-            await for (final sub in e.list()) {
-              if (sub is Directory && sub.path.endsWith('.app')) found.add(sub.path);
-            }
-          }
-        }
-      } catch (_) {}
-    }
-    return found;
-  }
-
-  /// The name the engine matches on: the program file inside the .app, or the file itself.
-  String _program(String path) {
-    final base = path.split(Platform.pathSeparator).last;
-    if (Platform.isWindows) return base.replaceAll(RegExp(r'\.exe$', caseSensitive: false), '');
-    if (!path.endsWith('.app')) return base;
-    try {
-      final inside = Directory('$path/Contents/MacOS').listSync().whereType<File>().toList();
-      if (inside.length == 1) return inside.single.path.split('/').last;
-      final r = Process.runSync('plutil', ['-extract', 'CFBundleExecutable', 'raw', '$path/Contents/Info.plist']);
-      final name = '${r.stdout}'.trim();
-      if (r.exitCode == 0 && name.isNotEmpty) return name;
-    } catch (_) {}
-    return base.substring(0, base.length - 4);
-  }
+  String _icon(String id) => _chosen[id] ?? _apps?.where((e) => e.id == id).firstOrNull?.icon ?? id;
 
   Future<void> _choose(AppState a) async {
     final f = await openFile(
@@ -137,8 +64,8 @@ class _ExcludePageState extends State<ExcludePage> {
       ],
     );
     if (f == null || !mounted) return;
-    final name = _program(f.path);
-    if (f.path.endsWith('.app')) _bundles[name] = f.path;
+    final name = programOf(f.path);
+    if (f.path.endsWith('.app')) _chosen[name] = f.path;
     _set(a, name, true);
     showToast(context, '$name now skips ${widget.warp ? 'WARP' : 'Unblock'}');
   }
@@ -164,7 +91,7 @@ class _ExcludePageState extends State<ExcludePage> {
                     'helpers too (for example Discord and Discord Helper).')
         : 'These apps skip Unblock and use your normal connection.';
     final q = _search.toLowerCase();
-    final apps = (_apps ?? []).where((e) => q.isEmpty || e.$2.toLowerCase().contains(q) || e.$1.contains(q));
+    final apps = (_apps ?? []).where((e) => q.isEmpty || e.name.toLowerCase().contains(q) || e.id.contains(q));
 
     return PageBody(
       title: 'Excluded apps',
@@ -189,7 +116,7 @@ class _ExcludePageState extends State<ExcludePage> {
             children: [
               for (final name in excluded)
                 Row2(
-                  leading: AppIcon(_bundles[name] ?? name, name),
+                  leading: AppIcon(_icon(name), name),
                   title: name,
                   trailing: TextButton(onPressed: () => _set(a, name, false), child: const Text('Remove')),
                 ),
@@ -231,7 +158,7 @@ class _ExcludePageState extends State<ExcludePage> {
             if (_apps == null)
               const Padding(padding: EdgeInsets.all(16), child: Text('Loading…'))
             else
-              for (final (id, name) in apps)
+              for (final PickApp(:id, :name, :icon, :running) in apps)
                 if (android)
                   CheckboxListTile(
                     dense: true,
@@ -243,9 +170,9 @@ class _ExcludePageState extends State<ExcludePage> {
                   )
                 else if (!excluded.contains(id))
                   Row2(
-                    leading: AppIcon(_bundles[id] ?? id, name),
+                    leading: AppIcon(icon, name),
                     title: name,
-                    subtitle: Platform.isMacOS && _running.contains(id) ? 'Running' : null,
+                    subtitle: Platform.isMacOS && running ? 'Running' : null,
                     trailing: TextButton(onPressed: () => _set(a, id, true), child: const Text('Exclude')),
                   ),
           ],

@@ -18,7 +18,7 @@ import 'package:flutter/services.dart';
 import 'package:openair_engine/openair_engine.dart';
 
 /// "Whole device" on Android is a VPN that hands every app's traffic to the engine's SOCKS port.
-class AndroidNet implements SystemNet {
+class AndroidNet implements SystemNet, WifiKeeper, NetworkTeller {
   final MethodChannel channel;
   AndroidNet(this.channel);
 
@@ -34,6 +34,12 @@ class AndroidNet implements SystemNet {
       if (ok != true) throw StateError('Android did not allow the VPN');
     }
   }
+
+  @override
+  Future<void> keepWifiAwake(bool on) => channel.invokeMethod('wifiAwake', on);
+
+  @override
+  Future<Map?> network() => channel.invokeMethod<Map>('network');
 
   @override
   Future<void> setDns(bool on) async {}

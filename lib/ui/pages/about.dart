@@ -78,6 +78,20 @@ const credits = [
     'https://github.com/amnezia-vpn/amneziawg-go',
   ),
   Credit(
+    'Cloudflare Speed Test',
+    'Cloudflare',
+    'MIT',
+    'The speed test\'s servers, and how it scores a connection.',
+    'https://github.com/cloudflare/speedtest',
+  ),
+  Credit(
+    'LibreSpeed',
+    'Federico Dossena',
+    'LGPL-3.0',
+    'The list of other speed test servers.',
+    'https://github.com/librespeed/speedtest',
+  ),
+  Credit(
     'hev-socks5-tunnel',
     'hev (heiher)',
     'MIT',

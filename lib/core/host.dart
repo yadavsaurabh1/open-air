@@ -307,7 +307,7 @@ class WindowsHost extends EngineHost {
   }
 }
 
-/// Linux: the engine runs as a root systemd service, as on macOS: DNS, openair-divert and WARP's
+/// Linux: the engine runs as a root service, as on macOS: DNS, openair-divert and WARP's
 /// tunnel need root. Installing it asks for the password once, through polkit.
 class LinuxHost extends EngineHost {
   @override

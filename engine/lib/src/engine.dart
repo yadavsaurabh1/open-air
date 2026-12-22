@@ -24,9 +24,14 @@ import 'dns/message.dart';
 import 'dns/probe.dart';
 import 'dns/server.dart';
 import 'log.dart';
+import 'network/finder.dart';
+import 'network/health.dart';
+import 'network/identity.dart';
+import 'network/share.dart';
 import 'proxy/front.dart';
 import 'proxy/relay.dart';
 import 'proxy/runner.dart';
+import 'report.dart';
 import 'settings.dart';
 import 'socks.dart';
 import 'system/gaming.dart';
@@ -41,7 +46,7 @@ import 'warp/scanner.dart';
 import 'warp/trace.dart';
 import 'warp/xray.dart';
 
-const engineVersion = '0.5.10';
+const engineVersion = '0.5.11';
 
 /// Owns everything that runs: the split proxy, the DNS fix, WARP, and the system settings that
 /// point the device at them. [apply] makes reality match [settings].
@@ -110,7 +115,7 @@ class Engine {
 
   final Updater updater;
 
-  late final Gaming gaming = Gaming(dataDir);
+  late final Gaming gaming = Gaming(dataDir, wifiKeeper: system is WifiKeeper ? system as WifiKeeper : null);
   Timer? _gameWatch;
 
   /// Runs as the macOS or Linux service from its own root-owned folder, so it may replace its files.
@@ -135,15 +140,14 @@ class Engine {
     account = WarpAccount.load(_accountPath);
     exitAccount = WarpAccount.load(_exitPath);
     masqueAccount = MasqueAccount.load(_masquePath);
+    _autoSaw = _savedNetwork();
     _trafficTimer = Timer.periodic(const Duration(seconds: 1), (_) => _sampleTraffic());
     _netWatch = Timer.periodic(const Duration(seconds: 3), (_) => _watchNetwork());
     if (checkUpdates) updater.start();
-    if (Platform.isWindows) {
-      unawaited(gaming.cleanUp());
-      _gameWatch = Timer.periodic(const Duration(seconds: 5), (_) {
-        _background(gaming.tick(settings.gaming).whenComplete(() => updater.paused = gaming.active));
-      });
-    }
+    _background(gaming.cleanUp());
+    _gameWatch = Timer.periodic(const Duration(seconds: 5), (_) {
+      _background(gaming.tick(settings.gaming).whenComplete(() => updater.paused = gaming.active));
+    });
   }
 
   /// Whatever carries the device's traffic keeps the count: WARP's Xray, the Xray in front of the
@@ -152,8 +156,8 @@ class Engine {
     final u = settings.unblock, w = settings.warp;
     final (String? source, int port) = switch (null) {
       _ when warpState == 'on' && _warpSystemWide => ('warp', w.port),
-      _ when _front != null && (Platform.isAndroid || unblockTun) => ('front', _frontPort),
       _ when _divert != null => ('device', 0),
+      _ when _front != null && (Platform.isAndroid || unblockTun) => ('front', _frontPort),
       _ when proxyState == 'on' && _systemProxyPort == u.proxy.port => ('device', 0),
       _ when warpState == 'on' => ('warp', w.port),
       _ => (null, 0),
@@ -222,6 +226,7 @@ class Engine {
         throw StateError('Custom disguise: ${e.message}');
       }
     }
+    if (jsonEncode(next.rules) != jsonEncode(settings.rules)) _forgetNames = true;
     settings = next;
     _divertDeclined = false;
     _retryStep = 0;
@@ -239,9 +244,27 @@ class Engine {
   /// Unblock can't open. WARP's switch stays as the user left it. On macOS openair-divert is the
   /// split proxy and decides; on Android it sits in front of ByeDPI and decides; on Windows and
   /// Linux, where Unblock works on packets, the engine's own proxy decides (proxy/relay.dart).
-  bool get _warpStandby {
+  bool get _backup => settings.unblock.warpFallback && _canStandBy;
+
+  /// A rule can want WARP too, with or without the backup.
+  bool get _warpStandby => _canStandBy && (settings.unblock.warpFallback || _ruled('warp'));
+
+  /// What the rules say, for the ones this system can carry out. On Android the VPN sorts apps, and
+  /// it can only leave one out ([_leftOut]).
+  List<Rule> get _rules => [
+    for (final r in settings.rules)
+      if (!r.app || !Platform.isAndroid) r,
+  ];
+  bool _ruled(String way) => _rules.any((r) => r.way == way);
+  List<String> _leftOut(List<String> exclude) => {
+    ...exclude,
+    for (final r in settings.rules)
+      if (r.app && r.way == 'direct') r.value,
+  }.toList();
+
+  bool get _canStandBy {
     final u = settings.unblock;
-    if (settings.warp.enabled || !u.enabled || !u.proxy.enabled || !u.warpFallback) return false;
+    if (settings.warp.enabled || !u.enabled || !u.proxy.enabled) return false;
     if (!File(_bin('openair-divert')).existsSync()) return false;
     if (Platform.isAndroid) return true;
     if (Platform.isWindows || Platform.isLinux) return _canDivert && _systemWide(u.applyTo);
@@ -310,6 +333,7 @@ class Engine {
         _netKey = sample;
         online = key != null;
         offlineSince = online ? null : DateTime.now();
+        if (online) _background(_autoConnect());
         return;
       }
       if (sample != _netKey) {
@@ -324,6 +348,7 @@ class Engine {
           online = false;
           offlineSince = DateTime.now();
           _monitor?.cancel();
+          health.left();
           Log.add('system', 'no network connection');
           return;
         }
@@ -344,7 +369,16 @@ class Engine {
         }
         return;
       }
-      if (online) _retryFailed();
+      if (online) {
+        _retryFailed();
+        // a phone checks only while OpenAir is in use, to leave its battery alone
+        if (!Platform.isAndroid || settings.connected) _background(health.tick(calm: gaming.active || Platform.isAndroid));
+      }
+      final until = settings.pausedUntil;
+      if (until > 0 && DateTime.now().millisecondsSinceEpoch >= until) {
+        Log.add('engine', 'the pause is over');
+        _background(update(settings.copy()..connect(true)));
+      }
     } finally {
       _netBusy = false;
     }
@@ -358,6 +392,8 @@ class Engine {
     _dns?.clearCache();
     _dns?.doh.reset();
     _againSystem = true;
+    health.soon();
+    _background(_autoConnect());
     if (_warpWanted && warpState != 'off' && warpState != 'needs-account' && !scanning) {
       _background(reconnect());
     } else {
@@ -396,18 +432,25 @@ class Engine {
     // packet path (WinDivert on Windows, NFQUEUE on Linux). No tunnel, no split proxy and no system
     // proxy: it works on the real adapter's packets. The DNS fix answers IPv4 only, so the helper's
     // IPv4 path covers all of it.
-    final divert = _canDivert && u.enabled && u.proxy.enabled && _systemWide(u.applyTo);
+    // With WARP carrying everything, a rule can still send some of it through Unblock.
+    final aside = w.enabled && !u.enabled && _systemWide(w.applyTo) && _ruled('unblock');
+    final divert = _canDivert && (aside || (u.enabled && u.proxy.enabled && _systemWide(u.applyTo)));
+    final appRules = _rules.any((r) => r.app);
     _direct = null;
     directSource = null;
+    if (system is WindowsNet && divert && !w.enabled && appRules) {
+      final ip = await system.physicalAddress();
+      directSource = ip == null ? null : InternetAddress(ip);
+    }
 
     // split proxy (skipped in divert mode: openair-divert does the splitting at the packet level)
-    final wantProxy = u.enabled && u.proxy.enabled && !divert;
+    final wantProxy = (aside || (u.enabled && u.proxy.enabled)) && !divert;
     // macOS: ByeDPI can't send decoys there, so the decoy methods run openair-divert's own proxy
     final decoyMethod = u.proxy.method == 'auto' || u.proxy.method == 'fake';
     final ownProxy = Platform.isMacOS && decoyMethod && File(_bin('openair-divert')).existsSync();
     // macOS, every program: a tunnel takes the whole device and hands it to the proxy, which must
     // then leave by the real interface
-    if (ownProxy && wantProxy && u.everyProgram && _systemWide(u.applyTo) && system is MacNet) {
+    if (ownProxy && wantProxy && (aside || (u.everyProgram && _systemWide(u.applyTo))) && system is MacNet) {
       _direct = await system.primaryInterface();
     }
     final exe = _bin(ownProxy ? 'openair-divert' : 'ciadpi');
@@ -423,8 +466,9 @@ class Engine {
             if (_direct != null) ...[
               '--out-if', _direct!,
               for (final r in warpRanges) ...['--udp-skip', r],
+              ..._steerArgs(u),
             ],
-            if (u.warpFallback) ...['--fallback', '127.0.0.1:${settings.warp.port}', '--memo', _backupMemo, '--debug', '1'],
+            if (u.enabled && u.warpFallback) ...['--fallback', '127.0.0.1:${settings.warp.port}', '--memo', _backupMemo, '--debug', '1'],
           ]
         : [
             '-i',
@@ -496,6 +540,13 @@ class Engine {
       }
     }
     _dns?.ipv4Only = divert;
+    final sites = [for (final r in _rules) if (!r.app) r];
+    _dns?.ruled = sites.isEmpty ? null : (name) => sites.any((r) => r.matches(name));
+    if (_forgetNames) {
+      _forgetNames = false;
+      _dns?.clearCache();
+      _againSystem = _systemDns || _againSystem;
+    }
     final again = _againSystem && !Platform.isAndroid;
     _againSystem = false;
     await _setSystemDns(_dns != null && _systemWide(u.applyTo), again: again);
@@ -518,6 +569,7 @@ class Engine {
       w.locations,
       w.strictLocation,
       if (!Platform.isAndroid) [_warpApplyTo, w.exclude],
+      if (w.enabled) _rules,
     ]);
     final changed = key != _warpKey;
     if (changed && _xray != null) await _stopWarp();
@@ -540,27 +592,327 @@ class Engine {
       _dns?.fixer?.forget();
     }
 
-    await _applyFront(wantProxy);
     // WARP on the whole device already tunnels everything, so the packet helper would be redundant
-    await _applyDivert(divert && !(warpState == 'on' && warpTun), u);
-    await _applyBackupProxy(_divert != null && _warpStandby);
+    await _applyDivert(divert && (aside || !(warpState == 'on' && warpTun)), u);
+    await _applyBackupProxy(_divert != null && _backup);
+    await _applyOnly(ownProxy && wantProxy && !aside && _backup && _ruled('unblock'), args);
+    await _applyFront(wantProxy && !aside);
 
     // what the whole device goes through; WARP's TUN needs no proxy setting
     int? port;
     var exclude = const <String>[];
     if (warpState == 'on' && _warpSystemWide) {
-      if (!warpTun) (port, exclude) = (w.port, w.exclude);
-    } else if (_front != null && Platform.isAndroid) {
-      (port, exclude) = (_frontPort, u.exclude);
-    } else if (!divert && proxyState == 'on' && _systemWide(u.applyTo)) {
+      if (!warpTun) (port, exclude) = (Platform.isAndroid && _rules.isNotEmpty ? _devicePort : w.port, _leftOut(w.exclude));
+    } else if (_front != null && (Platform.isAndroid || (_rules.isNotEmpty && _systemWide(u.applyTo)))) {
+      (port, exclude) = (_frontPort, _leftOut(u.exclude));
+    } else if (u.enabled && !divert && proxyState == 'on' && _systemWide(u.applyTo)) {
       (port, exclude) = (u.proxy.port, u.exclude);
     } else if (_backupProxy != null) {
       (port, exclude) = (u.proxy.port, u.exclude);
     }
     await _setSystemProxy(port, u.bypass, Platform.isAndroid ? exclude : const []);
+    await _applyShare(port);
+  }
+
+  // rules changed: programs should look the names up again
+  bool _forgetNames = false;
+
+  int get _devicePort => settings.warp.port + 2;
+
+  // macOS with the backup on: a second Unblock without WARP behind it, for "always through Unblock"
+  Runner? _only;
+  String _onlyKey = '';
+  int get _onlyPort => settings.unblock.proxy.port + 5;
+
+  Future<void> _applyOnly(bool want, List<String> args) async {
+    final own = <String>[];
+    for (var i = 0; want && i < args.length; i++) {
+      if (args[i] == '--fallback' || args[i] == '--memo') {
+        i++;
+      } else {
+        own.add(i > 0 && args[i - 1] == '--listen-port' ? '$_onlyPort' : args[i]);
+      }
+    }
+    final key = own.join(' ');
+    if (key != _onlyKey) {
+      await _only?.stop();
+      _only = null;
+      _onlyKey = '';
+    }
+    if (!want || _only != null) return;
+    final r = Runner('proxy', _bin('openair-divert'), own);
+    await r.start();
+    if (await waitForPort(_onlyPort)) {
+      _only = r;
+      _onlyKey = key;
+    } else {
+      await r.stop();
+      Log.add('proxy', 'the proxy for "always through Unblock" did not start');
+    }
+  }
+
+  // ---------------------------------------------------------------- other devices
+
+  Share? _share;
+  String _shareKey = '';
+  String shareNote = '';
+
+  Future<void> _applyShare(int? systemPort) async {
+    final s = settings.share;
+    // OpenAir's own sockets: on Android they go around the VPN, elsewhere what covers every program
+    // covers them too
+    final through = systemPort ?? (warpState == 'on' && warpTun ? settings.warp.port : null);
+    final key = s.enabled ? '${s.port} ${_netKey ?? ''}' : '';
+    if (key != _shareKey) {
+      final had = _share != null;
+      await _share?.stop();
+      _share = null;
+      _shareKey = '';
+      shareNote = '';
+      if (had && !s.enabled) await _shareFirewall(null);
+    }
+    if (!s.enabled) return;
+    if (_share == null) {
+      final share = Share(port: s.port, allowed: s.allowed.toSet(), through: through);
+      try {
+        await share.start();
+        _share = share;
+        _shareKey = key;
+        await _shareFirewall(s.port);
+      } catch (e) {
+        shareNote = e is StateError ? e.message : '$e';
+        Log.add('share', shareNote);
+      }
+    }
+    _share?.through = through;
+    _share?.allowed
+      ?..clear()
+      ..addAll(s.allowed);
+  }
+
+  // Windows turns away what comes from other devices unless a rule lets it in: the local network only
+  Future<void> _shareFirewall(int? port) async {
+    if (!Platform.isWindows) return;
+    const name = 'name=OpenAir sharing';
+    await Process.run('netsh', ['advfirewall', 'firewall', 'delete', 'rule', name]);
+    if (port == null) return;
+    await Process.run('netsh', [
+      'advfirewall', 'firewall', 'add', 'rule', name, 'dir=in', 'action=allow', 'protocol=TCP', //
+      'localport=$port', 'remoteip=localsubnet', 'program=${Platform.resolvedExecutable}',
+    ]);
+  }
+
+  // ---------------------------------------------------------------- by network
+
+  late final Health health = Health(dataDir, ownDns: () => _systemDns && _dns != null);
+  KnownNetwork? network;
+  KnownNetwork? _autoSaw;
+  String autoNote = '';
+  bool _autoBusy = false;
+
+  String get _networkPath => _p('network.json');
+
+  KnownNetwork? _savedNetwork() {
+    try {
+      return KnownNetwork.fromJson(jsonDecode(File(_networkPath).readAsStringSync()));
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// On a network it wasn't on before, connect or disconnect as the user chose for it. What the user
+  /// does by hand afterwards stands until the network changes again. [now]: the choice itself was changed.
+  Future<void> _autoConnect({bool now = false}) async {
+    if (_autoBusy) return;
+    _autoBusy = true;
+    try {
+      // the address can come before the router answers
+      var here = await identify(system);
+      if (here == null || (here.kind != 'mobile' && here.gateway.isEmpty)) {
+        await Future.delayed(const Duration(seconds: 3));
+        here = await identify(system);
+      }
+      network = here;
+      health.gateway = here?.gateway ?? '';
+      final auto = settings.auto;
+      if (here == null || !auto.enabled) return;
+      final known = auto.networks.where((n) => n.same(here!)).firstOrNull;
+      health.network = known?.label ?? here.label;
+      final entry = known ?? here;
+      if (known == null || (known.ssid.isEmpty && here.ssid.isNotEmpty)) {
+        await update(settings.copy()..auto.networks = _seen(entry, here));
+      }
+      if (!now && (_autoSaw?.same(here) ?? false)) return;
+      _autoSaw = here;
+      writeWhole(_networkPath, jsonEncode(here.toJson()));
+      final action = entry.action == 'default' ? auto.unknown : entry.action;
+      bool? on = action == 'on' ? true : action == 'off' ? false : null;
+      if (on == null) {
+        autoNote = 'Checking whether ${entry.label} blocks sites';
+        if (settings.connected) await update(settings.copy()..connect(false));
+        on = await blocksSites();
+        if (on == null) {
+          autoNote = 'Could not check ${entry.label}: nothing opens on it right now';
+          _autoSaw = null;
+          return;
+        }
+      }
+      autoNote = '${entry.label}: ${action != 'check'
+          ? on ? 'connected, as you chose' : 'off, as you chose'
+          : on ? 'connected, since it blocks sites' : 'off, since nothing is blocked'}';
+      Log.add('system', autoNote);
+      if (settings.connected != on) await update(settings.copy()..connect(on));
+    } finally {
+      _autoBusy = false;
+    }
+  }
+
+  List<KnownNetwork> _seen(KnownNetwork entry, KnownNetwork here) {
+    final e = KnownNetwork.fromJson(here.toJson())
+      ..name = entry.name
+      ..action = entry.action;
+    return [e, for (final n in settings.auto.networks) if (!n.same(here)) n].take(30).toList();
+  }
+
+  Future<void> autoNow() => _autoConnect(now: true);
+
+  // ---------------------------------------------------------------- find what works
+
+  List<Attempt> finding = [];
+  bool findBusy = false, _findStop = false;
+  String findNote = '';
+
+  void stopFinding() => _findStop = true;
+
+  static const findSites = [
+    'www.reddit.com', 'store.steampowered.com', 'www.twitch.tv', 'www.epicgames.com', 'www.roblox.com', //
+    'discord.com', 'auth.riotgames.com', 'protonvpn.com',
+  ];
+
+  /// Try every way past the filter on [sites] and keep the one that opens most of them.
+  Future<void> find(List<String> sites) async {
+    if (findBusy) return;
+    if (warpState == 'on' && warpTun) throw StateError('WARP carries this whole computer. Switch to Unblock first.');
+    if (!online) throw StateError('There is no network');
+    final hosts = {for (final s in sites) ?Rule.site(s, www: true)}.take(12).toList();
+    if (hosts.isEmpty) throw StateError('Add at least one site to test with');
+    findBusy = true;
+    _findStop = false;
+    findNote = '';
+    bool stop() => _findStop || _replaced;
+    final packets = _canDivert && File(_bin('openair-divert')).existsSync();
+    finding = attempts(settings.unblock.proxy, packets: packets || _direct != null, fakes: true);
+    try {
+      final won = await _serial(() async {
+        for (final a in finding) {
+          if (stop()) break;
+          await (packets ? _tryPackets(a, hosts, stop) : _tryProxy(a, hosts, stop));
+        }
+        // the helper was swapped for the test: bring the usual one back
+        if (packets) await _apply();
+        return stop() ? null : best(finding);
+      });
+      if (stop()) {
+        findNote = 'Stopped';
+      } else if (won == null) {
+        findNote = 'None of them opened a single site. The network may be down, or it blocks these another way: try WARP.';
+      } else {
+        final x = settings.unblock.proxy;
+        final same = won.method == x.method && (won.method != 'auto' || won.ttl == x.fakeTtl);
+        findNote = same ? 'What you have now works best here.' : 'Now using "${won.label}", which works best here.';
+        if (!same) {
+          await update(settings.copy()
+            ..unblock.proxy.method = won.method
+            ..unblock.proxy.fakeTtl = won.ttl);
+        }
+        Log.add('proxy', 'find what works: ${finding.map((a) => '${a.label} ${a.opened}/${a.tried}').join(', ')}');
+      }
+    } finally {
+      findBusy = false;
+    }
+  }
+
+  Future<void> _tryProxy(Attempt a, List<String> sites, bool Function() stop) async {
+    final port = settings.unblock.proxy.port + 7;
+    final p = ProxySettings.fromJson(settings.unblock.proxy.toJson())
+      ..method = a.method
+      ..fakeTtl = a.ttl;
+    final own = Platform.isMacOS && (a.method == 'auto' || a.method == 'fake');
+    final r = own
+        ? Runner('proxy', _bin('openair-divert'), [
+            '--listen', '127.0.0.1', '--listen-port', '$port', '--ttl', '${a.ttl}', '--fake', 'sni', //
+            '--split', a.method == 'fake' ? '0' : '1', '--all-ports', '--other-decoy', if (_direct != null) ...['--out-if', _direct!],
+          ])
+        : Runner('proxy', _bin('ciadpi'), ['-i', '127.0.0.1', '-p', '$port', ...p.desyncArgs()]);
+    await r.start();
+    try {
+      if (!await waitForPort(port)) {
+        a.state = 'failed';
+        return;
+      }
+      await tryOut(a, sites, port: port, stop: stop);
+    } finally {
+      await r.stop();
+    }
+  }
+
+  // Windows and Linux: the packet helper itself, with the other distance. Connections that start
+  // meanwhile get it too.
+  Future<void> _tryPackets(Attempt a, List<String> sites, bool Function() stop) async {
+    await _divert?.stop();
+    _divert = null;
+    _divertKey = '';
+    final r = Runner('proxy', _bin('openair-divert'), [
+      '--ttl', '${a.ttl}', '--fake', 'sni', '--split', '3', '--all-ports', '--other-decoy', //
+      if (Platform.isLinux) '--watch-stdin',
+    ]);
+    try {
+      if (!await _divertUp(r, const Duration(seconds: 5))) {
+        a.state = 'failed';
+        return;
+      }
+      await tryOut(a, sites, stop: stop);
+    } finally {
+      await r.stop();
+    }
+  }
+
+  // ---------------------------------------------------------------- problem report
+
+  /// Settings, state and the log with what is private taken out. [more]: what else to take out, such as
+  /// the account's name, which the app knows and a service doesn't.
+  String report({bool sites = false, List<String> more = const []}) {
+    final accounts = <String>[];
+    void strings(Object? j) {
+      if (j is Map) j.values.forEach(strings);
+      if (j is List) j.forEach(strings);
+      if (j is String && j.length >= 8 && !j.startsWith('http')) accounts.add(j);
+    }
+
+    for (final path in [_accountPath, _exitPath, _masquePath]) {
+      try {
+        strings(jsonDecode(File(path).readAsStringSync()));
+      } catch (_) {}
+    }
+    final nets = [for (final n in [...settings.auto.networks, ?network, ?_autoSaw]) ...[n.name, n.ssid, n.domain]];
+    final r = Redactor(sites: sites, secrets: [...accounts, ...nets, ...more]);
+    final state = _state()
+      ..remove('settings')
+      ..remove('update');
+    (state['warp'] as Map)
+      ..remove('account')
+      ..remove('exitAccount')
+      ..remove('masqueAccount')
+      ..remove('scan');
+    final set = settings.toJson()..remove('auto');
+    const pretty = JsonEncoder.withIndent('  ');
+    return r.clean(
+      '== Settings\n${pretty.convert(set)}\n\n== State\n${pretty.convert(state)}\n\n== Log\n${logTail(Log.file)}',
+    );
   }
 
   int get _frontPort => settings.unblock.proxy.port + 1;
+  int get _reroutePort => settings.unblock.proxy.port + 3;
 
   // Windows and Linux: the proxy the system points at while the WARP backup is on. The packet
   // helper still disguises every program; programs that follow the system proxy also get WARP for
@@ -617,12 +969,20 @@ class Engine {
       system is WindowsNet ||
       (system is LinuxNet && !_divertDeclined && runningAsRoot() && File(_bin('openair-divert')).existsSync());
 
+  /// Each new UDP flow looks for the shortest path first (divert/steer.h, divert/race.h).
+  bool get _fastRoute => settings.gaming.enabled && settings.gaming.fastRoute;
+
+  // the probes die one hop past the decoys, where the paths have already parted
+  List<String> _steerArgs(UnblockSettings u) => _fastRoute ? ['--udp-steer', '${u.proxy.fakeTtl + 1}'] : const [];
+
   /// Windows and Linux, whole device: run openair-divert so every program's blocked connections get
   /// past the filter at the packet level. It needs no port and no proxy setting; it prints
   /// "openair-divert running" once it catches packets.
   Future<void> _applyDivert(bool want, UnblockSettings u) async {
-    final steer = Platform.isWindows && settings.gaming.enabled && settings.gaming.fastRoute;
-    final key = want ? '${u.proxy.fakeTtl} $steer' : '';
+    final steer = _fastRoute;
+    // the WARP backup for programs that skip the system proxy, games among them
+    final reroute = (Platform.isWindows || Platform.isLinux) && _backup;
+    final key = want ? '${u.proxy.fakeTtl} $steer ${reroute ? '$_reroutePort ${settings.warp.port}' : ''}' : '';
     if (!want || key != _divertKey || !(_divert?.running ?? true)) {
       await _divert?.stop();
       _divert = null;
@@ -642,8 +1002,8 @@ class Engine {
       '--other-decoy',
       for (final r in divertUdpPorts) ...['--udp-port', r],
       for (final r in warpRanges) ...['--udp-skip', r],
-      // the probes die one hop past the decoys, where the paths have already parted
-      if (steer) ...['--udp-steer', '${u.proxy.fakeTtl + 1}'],
+      ..._steerArgs(u),
+      if (reroute) ...['--reroute', '$_reroutePort', '--warp', '127.0.0.1:${settings.warp.port}'],
       if (Platform.isLinux) '--watch-stdin',
     ];
     final r = Runner('proxy', _bin('openair-divert'), args);
@@ -693,26 +1053,33 @@ class Engine {
   Future<void> _applyFront(bool wantProxy) async {
     final u = settings.unblock;
     final warpHasDevice = warpState == 'on' && warpTun;
-    var tun = _direct != null && proxyState == 'on' && !warpHasDevice;
+    final sorted = _rules, packets = _divert != null;
+    final own = packets || (Platform.isMacOS && wantProxy && proxyState == 'on' && _systemWide(u.applyTo));
+    // Windows and Linux: programs can only be told apart in a tunnel that carries them all
+    var tun = !warpHasDevice && (packets ? sorted.any((r) => r.app) : _direct != null && wantProxy && proxyState == 'on');
+    final byRules = sorted.isNotEmpty && own && !settings.warp.enabled;
     if (tun) {
       final blocked = await system.tunBlocker(_bin('xray'));
       unblockTunNote = blocked == null
           ? ''
+          : packets
+          ? '$blocked. Until then rules only cover apps that follow the system proxy.'
           : '$blocked. Until then only apps that follow the system proxy use Unblock.';
       tun = blocked == null;
     } else {
       unblockTunNote = '';
     }
-    final want = (Platform.isAndroid && (_dns != null || wantProxy) && (!wantProxy || proxyState == 'on')) || tun;
+    final want =
+        (Platform.isAndroid && u.enabled && (_dns != null || wantProxy) && (!wantProxy || proxyState == 'on')) || tun || byRules;
     final relayed = Platform.isAndroid && wantProxy && File(_bin('openair-divert')).existsSync();
-    final backup = relayed && _warpStandby;
-    final key = jsonEncode([wantProxy, u.proxy.port, _dns != null, system.dnsPort, tun, u.exclude, relayed, backup, settings.warp.port, u.proxy.fakeTtl]);
+    final backup = relayed && _backup;
+    final key = jsonEncode([wantProxy, u.proxy.port, _dns != null, system.dnsPort, tun, u.exclude, relayed, backup, settings.warp.port, u.proxy.fakeTtl, _fastRoute, sorted, packets, _backupProxy != null, _only != null]);
     if (!want || key != _frontKey) {
       await _front?.stop();
       await _relay?.stop();
       _front = null;
       _relay = null;
-      unblockTun = false;
+      if (!packets) unblockTun = false;
     }
     if (!want || _front != null) return;
     if (relayed) {
@@ -722,6 +1089,7 @@ class Engine {
         '--all-ports',
         '--ttl', '${u.proxy.fakeTtl}',
         '--upstream', '127.0.0.1:${u.proxy.port}',
+        ..._steerArgs(u),
         if (backup) ...['--fallback', '127.0.0.1:${settings.warp.port}', '--memo', _backupMemo],
         '--debug', '1',
       ]);
@@ -736,7 +1104,11 @@ class Engine {
     final cfg = frontConfig(
       port: _frontPort,
       dnsPort: _dns != null ? system.dnsPort : null,
-      proxyPort: !wantProxy ? null : (_relay != null ? _relayPort : u.proxy.port),
+      proxyPort: packets
+          ? (_backupProxy != null ? u.proxy.port : null)
+          : !wantProxy
+          ? null
+          : (_relay != null ? _relayPort : u.proxy.port),
       udpPort: _relay != null
           ? _relayPort
           : tun && Platform.isMacOS
@@ -744,13 +1116,23 @@ class Engine {
           : null,
       tun: tun,
       exclude: u.exclude,
+      rules: sorted,
+      warpPort: _ruled('warp') ? settings.warp.port : null,
+      onlyPort: _only != null
+          ? _onlyPort
+          : _relay != null
+          ? u.proxy.port
+          : null,
+      packets: packets,
+      keepNames: !Platform.isAndroid,
     );
     final front = Runner('unblock', _bin('xray'), ['run', '-c', writeConfig(dataDir, cfg, 'unblock')]);
     await front.start();
     if (await waitForPort(_frontPort)) {
       _front = front;
       _frontKey = key;
-      unblockTun = tun;
+      if (!packets) unblockTun = tun;
+      if (sorted.isNotEmpty) Log.add('unblock', 'sorting traffic by ${sorted.length} rule${sorted.length == 1 ? '' : 's'}');
       if (tun) Log.add('unblock', 'every program on this ${Platform.isMacOS ? 'Mac' : 'PC'} now goes through Unblock');
     } else {
       await front.stop();
@@ -1011,6 +1393,9 @@ class Engine {
         exit: exit,
         tun: tun,
         masque: _masque && _usque != null ? (masqueAccount!, _usquePort) : null,
+        rules: settings.warp.enabled ? _rules : const [],
+        devicePort: Platform.isAndroid && settings.warp.enabled && _rules.isNotEmpty && port == settings.warp.port ? _devicePort : null,
+        unblockPort: _proxy != null && !settings.unblock.enabled ? settings.unblock.proxy.port : null,
       ),
       'warp',
     );
@@ -1379,6 +1764,11 @@ class Engine {
     'system': {'proxyPort': _systemProxyPort, 'dns': _systemDns, 'note': systemNote},
     'traffic': traffic.toJson(),
     'gaming': gaming.toJson(),
+    'health': health.toJson(),
+    'here': network?.toJson(),
+    'autoNote': autoNote,
+    'share': {...?_share?.toJson(), 'note': shareNote},
+    'find': {'busy': findBusy, 'note': findNote, 'list': [for (final a in finding) a.toJson()]},
   };
 
   void clearDnsCache() => _dns?.clearCache();
@@ -1393,13 +1783,18 @@ class Engine {
     _monitor?.cancel();
     _netWatch?.cancel();
     _gameWatch?.cancel();
-    if (gaming.active) await gaming.tick(GamingSettings());
+    await gaming.tick(GamingSettings());
     _trafficTimer?.cancel();
     updater.stop();
     await _setSystemProxy(null, settings.unblock.bypass);
     await _setSystemDns(false);
     await _front?.stop();
     await _relay?.stop();
+    await _only?.stop();
+    if (_share != null) {
+      await _share?.stop();
+      await _shareFirewall(null);
+    }
     await _backupProxy?.stop();
     await _proxy?.stop();
     await _divert?.stop();

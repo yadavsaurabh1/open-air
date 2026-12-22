@@ -124,6 +124,53 @@ class Conn {
     }
   }
 
+  /// Sends all of [data], waiting whenever the connection is full.
+  Future<void> send(List<int> data, [Duration timeout = const Duration(seconds: 60)]) async {
+    final end = DateTime.now().add(timeout);
+    var off = 0;
+    while (off < data.length) {
+      if (error != null) throw error!;
+      if (closed) throw const SocketException('connection closed');
+      final n = _raw.write(data, off);
+      off += n;
+      if (n > 0) continue;
+      final left = end.difference(DateTime.now());
+      if (left.isNegative) throw TimeoutException('send');
+      _wait = Completer<void>();
+      _raw.writeEventsEnabled = true;
+      await _wait!.future.timeout(left, onTimeout: () {});
+    }
+  }
+
+  /// Whatever has arrived, or null when nothing did in time.
+  Future<Uint8List?> take(Duration timeout) async {
+    if (_buf.length == 0) {
+      if (error != null) throw error!;
+      if (closed) throw const SocketException('connection closed');
+      _wait = Completer<void>();
+      await _wait!.future.timeout(timeout, onTimeout: () {});
+    }
+    return _buf.length == 0 ? null : _buf.takeBytes();
+  }
+
+  /// Send [n] zeros, no faster than the connection takes them. False when [until] came first.
+  Future<bool> pour(int n, DateTime until) async {
+    final block = Uint8List(64 * 1024);
+    while (n > 0) {
+      if (error != null) throw error!;
+      if (closed) throw const SocketException('connection closed');
+      final sent = _raw.write(block, 0, n < block.length ? n : block.length);
+      n -= sent;
+      if (sent > 0) continue;
+      final left = until.difference(DateTime.now());
+      if (left.isNegative) return false;
+      _wait = Completer<void>();
+      _raw.writeEventsEnabled = true;
+      await _wait!.future.timeout(left, onTimeout: () {});
+    }
+    return true;
+  }
+
   /// Exactly [n] bytes.
   Future<Uint8List> read(int n, [Duration timeout = const Duration(seconds: 8)]) async {
     final end = DateTime.now().add(timeout);

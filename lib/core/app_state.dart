@@ -390,6 +390,7 @@ class AppState extends ChangeNotifier {
     final noAccount = next.warp.protocol != 'masque' && warp['account'] == null;
     final firstWarp = !settings.warp.enabled && next.warp.enabled && noAccount;
     final firstBackup = next.unblock.enabled && next.mode == 'backup' && !_backup(settings) && noAccount;
+    final firstRule = _warpRule(next) && !_warpRule(settings) && noAccount;
     settings = next;
     _pending++;
     notifyListeners();
@@ -402,9 +403,10 @@ class AppState extends ChangeNotifier {
       notifyListeners();
     }
     if (firstWarp) accountWanted.value++;
-    if (firstWarp || firstBackup) await register();
+    if (firstWarp || firstBackup || firstRule) await register();
   }
 
+  static bool _warpRule(Settings s) => s.rules.any((r) => r.way == 'warp');
   static bool _backup(Settings s) => s.unblock.enabled && s.mode == 'backup';
 
   /// Gets a WARP account from Cloudflare; WARP connects by itself once there is one.
@@ -468,6 +470,14 @@ class AppState extends ChangeNotifier {
   Map<String, dynamic> get system => Map<String, dynamic>.from(raw['system'] ?? const {});
   Map<String, dynamic>? get traffic => raw['traffic'] == null ? null : Map<String, dynamic>.from(raw['traffic']);
   Map<String, dynamic>? get trace => warp['trace'] == null ? null : Map<String, dynamic>.from(warp['trace']);
+  Map<String, dynamic> get health => Map<String, dynamic>.from(raw['health'] ?? const {});
+
+  /// Off for now, and on again at this time.
+  DateTime? get pausedUntil {
+    final t = DateTime.fromMillisecondsSinceEpoch(settings.pausedUntil);
+    return !settings.connected && t.isAfter(DateTime.now()) ? t : null;
+  }
+
   String get platform => raw['platform'] ?? Platform.operatingSystem;
 
   /// False while the device has no network: actions that need one are turned off.

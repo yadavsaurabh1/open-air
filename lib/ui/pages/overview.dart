@@ -20,10 +20,12 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../core/app_state.dart';
 import '../connect.dart';
+import '../motion.dart';
 import '../shell.dart';
 import '../status.dart';
 import '../theme.dart';
 import '../widgets.dart';
+import 'outages.dart' show HealthBanner;
 
 class OverviewPage extends StatelessWidget {
   const OverviewPage({super.key});
@@ -36,6 +38,7 @@ class OverviewPage extends StatelessWidget {
       title: 'Overview',
       children: [
         if (sysNote.isNotEmpty) Note(sysNote, warn: true),
+        const HealthBanner(),
         const _Panel(),
         const SizedBox(height: 14),
         const _Stats(),
@@ -116,7 +119,7 @@ class _Panel extends StatelessWidget {
       ),
       clipBehavior: Clip.antiAlias,
       child: AnimatedContainer(
-        duration: const Duration(milliseconds: 300),
+        duration: motion(context, 300),
         decoration: BoxDecoration(
           gradient: LinearGradient(
             begin: Alignment.topLeft,
@@ -136,13 +139,13 @@ class _Panel extends StatelessWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
+                      SwapText(
                         overallHead(a),
                         style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w600, letterSpacing: -0.3),
                       ),
                       const SizedBox(height: 3),
                       Text(
-                        state == 'off' ? 'Press the button to start ${modeNames[a.settings.mode]}.' : overallLine(a),
+                        state == 'off' ? offLine(a, 'Press the button') : overallLine(a),
                         style: TextStyle(fontSize: 13.5, color: p.muted),
                       ),
                     ],
@@ -157,6 +160,7 @@ class _Panel extends StatelessWidget {
                       Text('connected', style: TextStyle(fontSize: 12, color: p.muted)),
                     ],
                   ),
+                if (a.settings.connected) const Padding(padding: EdgeInsets.only(left: 10), child: PauseButton()),
                 const SizedBox(width: 4),
               ],
             ),

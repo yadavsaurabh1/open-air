@@ -32,6 +32,7 @@
 // Usage: openair-divert [--listen ADDR] [--listen-port N] [--ttl N] [--split N] [--fake copy|clean|sni]
 //                       [--port P ... | --all-ports] [--upstream HOST:PORT] [--fallback HOST:PORT [--memo FILE] [--stall SECONDS]]
 //                       [--udp-junk N]   (-1 for no decoys ahead of a new UDP flow)
+//                       [--udp-steer TTL]   (try a few ports for each new UDP flow, see race.h)
 //                       [--debug 0|1|2]
 //
 // With --fallback (WARP's local SOCKS port), a connection Unblock can't open goes through WARP
@@ -54,6 +55,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "desync.h"
+#include "race.h"
 
 #define TCP_INFO_PRIVATE 0x200
 
@@ -357,6 +359,10 @@ static int udpDisguised(const struct sockaddr_in *to) {
     return g_udpJunk >= 0 && port != 53 && port != 123 && port != 443 && port != 853 && !privateV4(a) && !udpSkipped(a);
 }
 
+static int sameAddress(const struct sockaddr_in *a, const struct sockaddr_in *b) {
+    return a->sin_addr.s_addr == b->sin_addr.s_addr && a->sin_port == b->sin_port;
+}
+
 static void disguise(int out, const struct sockaddr_in *to) {
     int ttl = 64, low = opt.ttl;
     socklen_t len = sizeof(ttl);
@@ -371,9 +377,24 @@ static void disguise(int out, const struct sockaddr_in *to) {
     trace(1, "new udp flow to %s:%u, disguised", inet_ntoa(to->sin_addr), ntohs(to->sin_port));
 }
 
-// One UDP association: datagrams from the app go out of one socket of ours, answers go back. It
-// lasts as long as the app keeps the TCP connection that asked for it. IPv4 only.
+static void leaveByUdp(int s) {
+    struct sockaddr_in any = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(0x08080808)};
+    leaveBy(s, (struct sockaddr *)&any);
+}
+
+// the places a faster route was found for, each with the socket that goes that way
+#define UDP_ROUTES 8
+typedef struct {
+    struct sockaddr_in to;
+    int fd;
+} UdpRoute;
+
+// One UDP association: datagrams from the app go out of one socket of ours, answers go back. With
+// --udp-steer a place can get a socket of its own. It lasts as long as the app keeps the TCP
+// connection that asked for it. IPv4 only.
 static void handleUdp(int c) {
+    UdpRoute route[UDP_ROUTES];
+    int nRoute = 0, stun = 0;
     struct sockaddr_in seen[128];
     int nSeen = 0, next = 0;
     long sent = 0, got = 0;
@@ -384,17 +405,16 @@ static void handleUdp(int c) {
         reply(c, 1);
         goto done;
     }
-    struct sockaddr_in any = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(0x08080808)};
-    leaveBy(out, (struct sockaddr *)&any);
+    leaveByUdp(out);
     unsigned char ok[10] = {5, 0, 0, 1, 127, 0, 0, 1};
     memcpy(ok + 8, &at.sin_port, 2);
     if (writeAll(c, ok, sizeof(ok)) != 0) goto done;
 
     struct sockaddr_in app = {0};
     static __thread unsigned char buf[65536 + 10];
-    struct pollfd p[3] = {{c, POLLIN, 0}, {in, POLLIN, 0}, {out, POLLIN, 0}};
+    struct pollfd p[3 + UDP_ROUTES] = {{c, POLLIN, 0}, {in, POLLIN, 0}, {out, POLLIN, 0}};
     for (;;) {
-        int r = poll(p, 3, 5 * 60 * 1000);
+        int r = poll(p, (nfds_t)(3 + nRoute), 5 * 60 * 1000);
         if (r == 0 || (r < 0 && errno != EINTR) || (p[0].revents & (POLLIN | POLLHUP | POLLERR))) break;
         if (r < 0) continue;
         if (p[1].revents & POLLIN) {
@@ -408,21 +428,39 @@ static void handleUdp(int c) {
                 memcpy(&to.sin_addr, buf + 4, 4);
                 memcpy(&to.sin_port, buf + 8, 2);
                 int known = 0;
-                for (int i = 0; i < nSeen && !known; i++) known = seen[i].sin_addr.s_addr == to.sin_addr.s_addr && seen[i].sin_port == to.sin_port;
+                for (int i = 0; i < nSeen && !known; i++) known = sameAddress(&seen[i], &to);
                 if (!known) {
                     seen[next] = to;
                     next = (next + 1) % 128;
                     if (nSeen < 128) nSeen++;
-                    if (udpDisguised(&to)) disguise(out, &to);
+                    stun |= raceIsStun(buf + 10, (size_t)(n - 10));
+                    int routed = 0;
+                    for (int i = 0; i < nRoute; i++) routed |= sameAddress(&route[i].to, &to);
+                    if (!routed && udpDisguised(&to)) {
+                        int fd = stun || nRoute == UDP_ROUTES ? -1 : race(out, &to, leaveByUdp);
+                        if (fd < 0) {
+                            disguise(out, &to);
+                        } else if (fd != out) {
+                            route[nRoute] = (UdpRoute){to, fd};
+                            p[3 + nRoute++] = (struct pollfd){fd, POLLIN, 0};
+                        }
+                    }
+                }
+                int via = out;
+                for (int i = 0; i < nRoute; i++) {
+                    if (sameAddress(&route[i].to, &to)) via = route[i].fd;
                 }
                 sent++;
-                sendto(out, buf + 10, (size_t)(n - 10), 0, (struct sockaddr *)&to, sizeof(to));
+                sendto(via, buf + 10, (size_t)(n - 10), 0, (struct sockaddr *)&to, sizeof(to));
             }
         }
-        if (p[2].revents & POLLIN) {
+        for (int i = 0; i <= nRoute; i++) {
+            // a route found just now has no answer yet
+            int fd = i ? route[i - 1].fd : out;
+            if (!(p[2 + i].revents & POLLIN)) continue;
             struct sockaddr_in from;
             len = sizeof(from);
-            ssize_t n = recvfrom(out, buf + 10, sizeof(buf) - 10, 0, (struct sockaddr *)&from, &len);
+            ssize_t n = recvfrom(fd, buf + 10, sizeof(buf) - 10, 0, (struct sockaddr *)&from, &len);
             if (n >= 0 && app.sin_port) {
                 got++;
                 memset(buf, 0, 4);
@@ -441,6 +479,7 @@ done:
     }
     if (in >= 0) close(in);
     if (out >= 0) close(out);
+    for (int i = 0; i < nRoute; i++) close(route[i].fd);
 }
 
 // ---------------------------------------------------------------- falling back to WARP
@@ -820,6 +859,9 @@ int main(int argc, char **argv) {
             used = 2;
         } else if (!used && !strcmp(argv[i], "--udp-junk") && i + 1 < argc) {
             g_udpJunk = atoi(argv[i + 1]);
+            used = 2;
+        } else if (!used && !strcmp(argv[i], "--udp-steer") && i + 1 < argc) {
+            raceTtl = atoi(argv[i + 1]);
             used = 2;
         } else if (!used && !strcmp(argv[i], "--out-if") && i + 1 < argc) {
             g_outIf = if_nametoindex(argv[i + 1]);

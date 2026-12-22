@@ -254,6 +254,14 @@ static void steerTell(const SteerFlow *f) {
     fflush(stdout);
 }
 
+// 1 while a flow still waits for its route or for its line in the log.
+MAYBE_UNUSED static int steerBusy(void) {
+    for (int i = 0; i < STEER_FLOWS; i++) {
+        if (steerFlows[i].used && !steerFlows[i].told) return 1;
+    }
+    return 0;
+}
+
 // Call every few milliseconds: settles flows whose probes are out, and forgets idle ones.
 static void steerTick(void) {
     uint64_t now = steerNow();

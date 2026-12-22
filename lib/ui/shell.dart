@@ -21,16 +21,26 @@ import 'package:material_ui/material_ui.dart';
 import '../core/app_state.dart';
 import 'connect.dart';
 import 'logo.dart';
+import 'motion.dart';
 import 'pages/about.dart';
+import 'pages/advanced.dart';
 import 'pages/check.dart';
 import 'pages/dns.dart';
 import 'pages/exclude.dart';
+import 'pages/finder.dart';
 import 'pages/gaming.dart';
 import 'pages/log.dart';
+import 'pages/networks.dart';
+import 'pages/outages.dart';
 import 'pages/overview.dart';
+import 'pages/ping.dart';
 import 'pages/proxy.dart';
+import 'pages/report.dart';
+import 'pages/rules.dart';
 import 'pages/settings.dart';
 import 'pages/setup.dart';
+import 'pages/share.dart';
+import 'pages/speed.dart';
 import 'pages/unblock.dart';
 import 'pages/warp.dart';
 import 'pages/warp_account.dart';
@@ -53,13 +63,31 @@ enum Spot {
   warpAccount('Account'),
   warpExclude('Excluded apps'),
   gaming('Gaming mode'),
+  speed('Speed test'),
   check('Site check'),
   log('Activity'),
+  advanced('Advanced'),
+  rules('Rules'),
+  networks('Connect by network'),
+  share('Share with other devices'),
+  finder('Find what works'),
+  outages('Outages'),
+  report('Report a problem'),
+  ping('Server ping'),
   settings('Settings'),
   about('About');
 
   final String label;
   const Spot(this.label);
+
+  /// The page this one is opened from.
+  Spot? get parent => switch (this) {
+    proxy || dns || unblockExclude => unblock,
+    warpProtocol || warpServers || warpAccount || warpExclude => warp,
+    rules || networks || share || finder || outages || report => advanced,
+    ping => gaming,
+    _ => null,
+  };
 
   IconData get icon => switch (this) {
     overview => Icons.space_dashboard_rounded,
@@ -72,8 +100,17 @@ enum Spot {
     warpServers => Icons.public_rounded,
     warpAccount => Icons.person_rounded,
     gaming => Icons.sports_esports_rounded,
+    speed => Icons.speed_rounded,
     check => Icons.travel_explore_rounded,
     log => Icons.receipt_long_rounded,
+    advanced => Icons.tune_rounded,
+    rules => Icons.alt_route_rounded,
+    networks => Icons.wifi_find_rounded,
+    share => Icons.devices_other_rounded,
+    finder => Icons.manage_search_rounded,
+    outages => Icons.monitor_heart_rounded,
+    report => Icons.outgoing_mail,
+    ping => Icons.network_ping_rounded,
     settings => Icons.settings_rounded,
     about => Icons.info_rounded,
   };
@@ -91,8 +128,17 @@ Widget pageFor(Spot s) => switch (s) {
   Spot.warpAccount => const WarpAccountPage(),
   Spot.warpExclude => const ExcludePage(warp: true),
   Spot.gaming => const GamingPage(),
+  Spot.speed => const SpeedPage(),
   Spot.check => const CheckPage(),
   Spot.log => const LogPage(),
+  Spot.advanced => const AdvancedPage(),
+  Spot.rules => const RulesPage(),
+  Spot.networks => const NetworksPage(),
+  Spot.share => const SharePage(),
+  Spot.finder => const FinderPage(),
+  Spot.outages => const OutagesPage(),
+  Spot.report => const ReportPage(),
+  Spot.ping => const PingPage(),
   Spot.settings => const SettingsPage(),
   Spot.about => const AboutPage(),
 };
@@ -110,6 +156,12 @@ class Shell extends StatefulWidget {
     } else {
       _push(context, spot);
     }
+  }
+
+  /// The way back that a page inside another one shows on a computer.
+  static (String, VoidCallback)? back(BuildContext context, Spot spot) {
+    final to = spot.parent;
+    return to == null ? null : (to.label, () => go(context, to));
   }
 
   static void _push(BuildContext context, Spot spot) {
@@ -233,7 +285,7 @@ class _ShellState extends State<Shell> {
             child: SafeArea(
               left: false,
               bottom: false,
-              child: KeyedSubtree(key: ValueKey(_spot), child: pageFor(_spot)),
+              child: Appear(key: ValueKey(_spot), rise: 8, ms: 180, child: pageFor(_spot)),
             ),
           ),
         ],
@@ -247,6 +299,10 @@ class Sidebar extends StatelessWidget {
   final ValueChanged<Spot> onSelect;
   const Sidebar({super.key, required this.selected, required this.onSelect});
 
+  static const _listed = {
+    Spot.proxy, Spot.dns, Spot.unblockExclude, Spot.warpProtocol, Spot.warpServers, Spot.warpExclude, Spot.warpAccount, //
+  };
+
   @override
   Widget build(BuildContext context) {
     final a = AppScope.of(context);
@@ -256,10 +312,18 @@ class Sidebar extends StatelessWidget {
     Widget item(Spot s, {bool child = false, String? state}) => _NavRow(
       spot: s,
       child: child,
-      selected: selected == s,
+      // pages under Advanced and Gaming mode aren't listed, so the one they belong to stays lit
+      selected: selected == s || (selected?.parent == s && !_listed.contains(selected)),
       onTap: () => onSelect(s),
       state: state,
       roomy: !wide,
+    );
+
+    // a section's own pages show while one of them is open
+    Widget inside(Spot parent, List<Spot> pages) => Grow(
+      child: selected == parent || selected?.parent == parent
+          ? Column(children: [for (final s in pages) item(s, child: true)])
+          : const SizedBox(width: double.infinity),
     );
 
     Widget label(String text) => Padding(
@@ -290,19 +354,15 @@ class Sidebar extends StatelessWidget {
               item(Spot.overview),
               label('Ways to connect'),
               item(Spot.unblock, state: unblockState(a)),
-              item(Spot.proxy, child: true),
-              item(Spot.dns, child: true),
-              if (Platform.isAndroid) item(Spot.unblockExclude, child: true),
-              const SizedBox(height: 4),
+              inside(Spot.unblock, [Spot.proxy, Spot.dns, if (Platform.isAndroid) Spot.unblockExclude]),
               item(Spot.warp, state: warpState(a)),
-              item(Spot.warpProtocol, child: true),
-              item(Spot.warpServers, child: true),
-              item(Spot.warpExclude, child: true),
-              item(Spot.warpAccount, child: true),
+              inside(Spot.warp, [Spot.warpProtocol, Spot.warpServers, Spot.warpExclude, Spot.warpAccount]),
               label('Tools'),
-              if (Platform.isWindows) item(Spot.gaming, state: a.settings.gaming.enabled ? 'on' : null),
+              item(Spot.gaming, state: a.settings.gaming.enabled ? 'on' : null),
+              item(Spot.speed),
               item(Spot.check),
               item(Spot.log),
+              item(Spot.advanced),
               label('App'),
               item(Spot.settings),
               item(Spot.about),
@@ -338,6 +398,7 @@ class _NavRow extends StatelessWidget {
       padding: const EdgeInsets.only(bottom: 1),
       child: Material(
         color: selected ? p.accent.withValues(alpha: 0.13) : Colors.transparent,
+        animationDuration: motion(context, 150),
         borderRadius: BorderRadius.circular(7),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
@@ -462,6 +523,7 @@ class _PhoneHome extends StatelessWidget {
             sliver: SliverList.list(
               children: [
                 if (sysNote.isNotEmpty) Note(sysNote, warn: true),
+                const HealthBanner(),
                 const _Hero(),
                 const SizedBox(height: 24),
                 const _Heading('How to connect'),
@@ -490,10 +552,8 @@ class _PhoneHome extends StatelessWidget {
                     ),
                   ],
                 ),
-                Section(
-                  title: 'More',
-                  children: [link(Spot.check), link(Spot.log), link(Spot.settings), link(Spot.about)],
-                ),
+                Section(title: 'Tools', children: [link(Spot.gaming), link(Spot.speed), link(Spot.check), link(Spot.log), link(Spot.advanced)]),
+                Section(title: 'App', children: [link(Spot.settings), link(Spot.about)]),
               ],
             ),
           ),
@@ -535,20 +595,21 @@ class _Hero extends StatelessWidget {
     };
     final t = a.traffic;
     return AnimatedContainer(
-      duration: const Duration(milliseconds: 260),
+      duration: motion(context, 260),
       decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(28)),
       padding: const EdgeInsets.fromLTRB(20, 26, 20, 22),
       child: Column(
         children: [
           const PowerButton(size: 104),
           const SizedBox(height: 14),
-          Text(
+          SwapText(
             overallHead(a),
+            align: TextAlign.center,
             style: TextStyle(fontSize: 24, fontWeight: FontWeight.w500, color: fg),
           ),
           const SizedBox(height: 4),
           Text(
-            state == 'off' ? 'Tap to start ${modeNames[a.settings.mode]}.' : overallLine(a),
+            state == 'off' ? offLine(a, 'Tap') : overallLine(a),
             textAlign: TextAlign.center,
             style: TextStyle(fontSize: 14, height: 1.4, color: fg.withValues(alpha: 0.8)),
           ),
@@ -567,6 +628,7 @@ class _Hero extends StatelessWidget {
               ),
             ),
           ],
+          if (a.settings.connected) ...[const SizedBox(height: 6), PauseButton(color: fg.withValues(alpha: 0.85))],
         ],
       ),
     );

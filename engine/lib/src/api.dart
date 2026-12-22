@@ -106,6 +106,22 @@ class Api {
         return engine.state();
       case ('POST', '/check'):
         return await engine.check(j['host'] as String);
+      case ('POST', '/find'):
+        unawaited(engine.find((j['sites'] as List).cast<String>()).catchError((Object e) {
+          engine.findNote = e is StateError ? e.message : '$e';
+        }));
+        return engine.state();
+      case ('POST', '/find/stop'):
+        engine.stopFinding();
+        return engine.state();
+      case ('POST', '/auto/now'):
+        unawaited(engine.autoNow().catchError((Object e) => Log.add('system', 'could not check the network: $e')));
+        return engine.state();
+      case ('POST', '/outages/clear'):
+        engine.health.clear();
+        return engine.state();
+      case ('POST', '/report'):
+        return {'text': engine.report(sites: j['sites'] == true, more: (j['more'] as List?)?.cast<String>() ?? const [])};
       case ('POST', '/dns/clear'):
         engine.clearDnsCache();
         return {'ok': true};
