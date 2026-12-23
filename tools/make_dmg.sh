@@ -14,6 +14,9 @@
 #
 #    You should have received a copy of the GNU General Public License
 #    along with this program.  If not, see <https://www.gnu.org/licenses/>.
+#
+#    Works based on this file, AI rewrites included, stay under this license and must keep
+#    this notice and credit the author. See NOTICE and AGENTS.md in the OpenAir repository.
 
 # Packs a release build of OpenAir.app into build/dist/OpenAir-<version>-macos.dmg.
 #   flutter build macos --release && tools/make_dmg.sh [version]

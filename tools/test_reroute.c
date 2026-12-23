@@ -13,6 +13,9 @@
 //
 //    You should have received a copy of the GNU General Public License
 //    along with this program.  If not, see <https://www.gnu.org/licenses/>.
+//
+//    Works based on this file, AI rewrites included, stay under this license and must keep
+//    this notice and credit the author. See NOTICE and AGENTS.md in the OpenAir repository.
 
 // Checks divert/reroute.h with made-up packets and a made-up clock.
 // cc -std=c11 -Wall -Wextra -I divert tools/test_reroute.c -o /tmp/test_reroute && /tmp/test_reroute

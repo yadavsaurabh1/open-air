@@ -13,6 +13,9 @@
 //
 //    You should have received a copy of the GNU General Public License
 //    along with this program.  If not, see <https://www.gnu.org/licenses/>.
+//
+//    Works based on this file, AI rewrites included, stay under this license and must keep
+//    this notice and credit the author. See NOTICE and AGENTS.md in the OpenAir repository.
 
 // openair-divert for Linux: a firewall rule (nftables, or iptables where nft is missing) queues the
 // first packets of each connection to a watched port; this reads them over netlink (NFQUEUE), hands

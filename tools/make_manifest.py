@@ -14,6 +14,9 @@
 #
 #    You should have received a copy of the GNU General Public License
 #    along with this program.  If not, see <https://www.gnu.org/licenses/>.
+#
+#    Works based on this file, AI rewrites included, stay under this license and must keep
+#    this notice and credit the author. See NOTICE and AGENTS.md in the OpenAir repository.
 
 # Writes latest.json for a release: every package's size and SHA-256 by kind, which the app and
 # engine read to update themselves. CI signs the output; see the release job.

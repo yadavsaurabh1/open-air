@@ -14,6 +14,9 @@
 #
 #    You should have received a copy of the GNU General Public License
 #    along with this program.  If not, see <https://www.gnu.org/licenses/>.
+#
+#    Works based on this file, AI rewrites included, stay under this license and must keep
+#    this notice and credit the author. See NOTICE and AGENTS.md in the OpenAir repository.
 
 # Downloads Xray and usque and builds ByeDPI (and hev-socks5-tunnel for Android) for OpenAir.
 # Builds run this on their own when the files are missing; the engine itself is compiled by the build.

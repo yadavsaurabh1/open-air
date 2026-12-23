@@ -13,6 +13,9 @@
 //
 //    You should have received a copy of the GNU General Public License
 //    along with this program.  If not, see <https://www.gnu.org/licenses/>.
+//
+//    Works based on this file, AI rewrites included, stay under this license and must keep
+//    this notice and credit the author. See NOTICE and AGENTS.md in the OpenAir repository.
 
 // The faster route for games over UDP. The network upstream spreads flows over paths of different
 // length and keeps each flow on the path its addresses and ports landed it on. So before a new

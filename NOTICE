@@ -1,0 +1,20 @@
+OpenAir
+Copyright (C) 2026 Saurabh Kumar Yadav
+https://github.com/yadavsaurabh1/open-air
+
+OpenAir is free software under the GNU General Public License, version 3 or (at your
+option) any later version. The full text is in LICENSE.
+
+Additional terms under section 7 of the GPL, for the parts of OpenAir written by its author:
+
+  (b) Works based on OpenAir must keep the copyright and license notices in its source files,
+      and must keep this notice. If they show legal notices to the user, those must say
+      "Based on OpenAir by Saurabh Kumar Yadav" with a link to the address above.
+
+  (c) The origin of this material must not be misrepresented. Changed versions must be marked
+      as changed, and must not be presented as the original or as written from scratch.
+
+A translation, a refactor or a rewrite made from this source, by hand or with an AI tool, is a
+work based on it. Renaming things and moving code around does not change that.
+
+Code and data that came from other projects keep their own terms. CREDITS.md lists them.

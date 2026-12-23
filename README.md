@@ -128,4 +128,6 @@ OpenAir doesn't collect anything about you or send it anywhere. There are no ana
 
 ## Credits and license
 
-OpenAir is free software under the [GNU General Public License v3.0](LICENSE). It stands on a lot of other people's work, and each of those projects keeps its own license. [CREDITS.md](CREDITS.md) and the About page in the app list them all.
+OpenAir is free software under the [GNU General Public License v3.0](LICENSE). You can reuse the code if your project is also GPL-3.0 or later, keeps the notices and credits OpenAir. That holds for a refactor or an AI rewrite too. [NOTICE](NOTICE) has the terms, and [AGENTS.md](AGENTS.md) tells AI tools about them.
+
+It stands on a lot of other people's work, and each of those projects keeps its own license. [CREDITS.md](CREDITS.md) and the About page in the app list them all.

@@ -14,6 +14,9 @@
 #
 #    You should have received a copy of the GNU General Public License
 #    along with this program.  If not, see <https://www.gnu.org/licenses/>.
+#
+#    Works based on this file, AI rewrites included, stay under this license and must keep
+#    this notice and credit the author. See NOTICE and AGENTS.md in the OpenAir repository.
 
 # Installs OpenAir for this user, no root needed: the app goes to ~/.local/opt/openair, with a
 # launcher in the app menu and `openair` on the PATH. ./install.sh --uninstall takes it out again.
