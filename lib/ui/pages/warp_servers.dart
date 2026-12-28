@@ -55,12 +55,14 @@ class _WarpServersPageState extends State<WarpServersPage> {
       title: 'Servers',
       lead:
           'WARP answers on many Cloudflare addresses and ports. OpenAir first tries the ones known to work, '
-          'then, like Hiddify, scans Cloudflare\'s WARP ranges with real WireGuard handshakes.',
+          'then, like Hiddify, scans Cloudflare\'s WARP ranges with real WireGuard handshakes. '
+          'It passes over servers that lose packets.',
       children: [
         if (w.protocol == 'masque')
           const Note(
             'These are WireGuard servers, for AmneziaWG and WireGuard. MASQUE always uses its one address.',
           ),
+        if (lossAdvice(a) case final advice?) Note(advice, warn: true),
         const WarpStatus(),
         Section(
           title: 'Which server',
@@ -98,7 +100,7 @@ class _WarpServersPageState extends State<WarpServersPage> {
           title: 'Scanning',
           footer:
               'Ranges: ${warpRanges.length} Cloudflare blocks, including 8.x addresses that tend to land in India. '
-              'Ports: ${warpPorts.length} known WARP ports. A scan also measures where each answer lands.',
+              'Ports: ${warpPorts.length} known WARP ports. A scan also measures where each answer lands and how many packets get lost on the way.',
           children: [
             Row2(
               title: 'Addresses per scan',
@@ -193,10 +195,12 @@ class _Result extends StatelessWidget {
     final place = colo == null
         ? (r['ok'] == false ? 'Answers, but no traffic' : 'Checking…')
         : '${colos[colo] ?? colo} · ${r['ms']} ms';
+    final loss = (r['loss'] as num?)?.toDouble();
     final disguise = noiseLabels[r['noise']] ?? '${r['noise']}';
     return Row2(
       title: place,
-      subtitle: '${r['endpoint']} · $disguise · handshake ${r['handshakeMs']} ms',
+      subtitle: '${r['endpoint']} · $disguise · handshake ${r['handshakeMs']} ms'
+          '${loss == null ? '' : ' · ${percent(loss)} of packets lost'}',
       trailing: state == null
           ? TextButton(onPressed: onUse, child: const Text('Use'))
           : Pill(

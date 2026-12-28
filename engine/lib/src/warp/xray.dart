@@ -235,7 +235,9 @@ Future<Map<String, dynamic>> xrayConfig(
           'tag': 'tun',
           'protocol': 'tun',
           'settings': {
-            'mtu': w.mtu,
+            // usque's own packets cross this too. Over HTTP/3 they are 1350 bytes and up and may not be
+            // split, so a smaller limit loses every full one without an error.
+            'mtu': masque != null ? 1500 : w.mtu,
             'gateway': ['172.19.0.1/30', 'fdfe:dcba:9876::1/126'],
             'autoSystemRoutingTable': ['0.0.0.0/0', '::/0'],
             'autoOutboundsInterface': 'auto',

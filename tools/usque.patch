@@ -1,0 +1,141 @@
+--- a/cmd/socks.go
++++ b/cmd/socks.go
+@@ -278,6 +278,15 @@
+ 			Password:   password,
+ 			Resolver:   resolver,
+ 			TunNet:     tunNet,
++			// the netstack has no wildcard address: a socket on 0.0.0.0 can't send
++			ListenUDP: func(_ context.Context, network string) (net.PacketConn, error) {
++				for _, a := range localAddresses {
++					if a.Is4() == (network == "udp4") {
++						return tunNet.ListenUDPAddrPort(netip.AddrPortFrom(a, 0))
++					}
++				}
++				return nil, &net.AddrError{Err: "no tunnel address for " + network}
++			},
+ 			UDPTimeout: udpTimeout,
+ 			Logger:     log.New(internal.NewTZStampWriter(os.Stderr), "socks5: ", 0),
+ 		})
+--- a/internal/socks5_udp.go
++++ b/internal/socks5_udp.go
+@@ -109,6 +109,7 @@
+ 	peerIP       netip.Addr
+ 	declaredPort uint16
+ 	client       netip.AddrPort // guarded by udpRegistry.mu
++	conn         *net.UDPConn   // this association's own port
+ 
+ 	mu       sync.Mutex
+ 	closed   bool
+@@ -123,6 +124,7 @@
+ 	ups := a.up
+ 	a.up = [2]*udpUpstream{}
+ 	a.mu.Unlock()
++	_ = a.conn.Close()
+ 	for _, u := range ups {
+ 		if u != nil {
+ 			_ = u.pc.Close()
+@@ -130,6 +132,20 @@
+ 	}
+ }
+ 
++// claim ties the association to the first port that sends to it, and refuses any other.
++func (a *udpAssoc) claim(src netip.AddrPort) bool {
++	src = netip.AddrPortFrom(src.Addr().Unmap(), src.Port())
++	if src.Addr() != a.peerIP {
++		return false
++	}
++	a.s.udp.mu.Lock()
++	defer a.s.udp.mu.Unlock()
++	if !a.client.IsValid() {
++		a.client = src
++	}
++	return a.client == src
++}
++
+ func (a *udpAssoc) upstream(v6 bool) (*udpUpstream, error) {
+ 	i, network := 0, "udp4"
+ 	if v6 {
+@@ -194,7 +210,7 @@
+ 			continue
+ 		}
+ 		start := frameHeader(buf, src, udpFrameHdrMax)
+-		if _, err := a.s.udpConn.WriteToUDPAddrPort(buf[start:udpFrameHdrMax+n], client); err != nil {
++		if _, err := a.conn.WriteToUDPAddrPort(buf[start:udpFrameHdrMax+n], client); err != nil {
+ 			if errors.Is(err, net.ErrClosed) {
+ 				return
+ 			}
+@@ -341,6 +357,26 @@
+ 		return nil, err
+ 	}
+ 	return pc, nil
++}
++
++// serve reads the association's own port until it closes.
++func (a *udpAssoc) serve() {
++	for {
++		bp := udpBufPool.Get().(*[]byte)
++		n, src, err := a.conn.ReadFromUDPAddrPort((*bp)[:udpMaxDatagram])
++		if err != nil {
++			udpBufPool.Put(bp)
++			if errors.Is(err, net.ErrClosed) {
++				return
++			}
++			continue // Windows reports an earlier send's ICMP answer here
++		}
++		if !a.claim(src) {
++			udpBufPool.Put(bp)
++			continue
++		}
++		a.s.relayDatagram(a, bp, (*bp)[:n], src)
++	}
+ }
+ 
+ func (s *SOCKS5Server) serveUDP(conn *net.UDPConn) error {
+@@ -376,6 +412,24 @@
+ 		s.cfg.Logger.Printf("udp from %s: no association for this source", src)
+ 		return
+ 	}
++	s.relay(a, bp, d)
++}
++
++// relayDatagram sends one datagram of a's client on and releases bp when done.
++func (s *SOCKS5Server) relayDatagram(a *udpAssoc, bp *[]byte, frame []byte, src netip.AddrPort) {
++	d, err := parseUDPFrame(frame)
++	if err != nil {
++		udpBufPool.Put(bp)
++		if !errors.Is(err, errFragment) { // fragments are dropped without logging
++			s.cfg.Logger.Printf("udp from %s: %v", src, err)
++		}
++		return
++	}
++	s.relay(a, bp, d)
++}
++
++func (s *SOCKS5Server) relay(a *udpAssoc, bp *[]byte, d parsedDatagram) {
++	release := func() { udpBufPool.Put(bp) }
+ 	if d.domain == "" {
+ 		if err := a.send(netip.AddrPortFrom(d.ip, d.port), d.payload); err != nil {
+ 			s.cfg.Logger.Printf("udp to %s: %v", netip.AddrPortFrom(d.ip, d.port), err)
+@@ -416,13 +470,19 @@
+ 	a := &udpAssoc{s: s, peerIP: peer.Addr()}
+ 	a.declaredPort = uint16(r.DstPort[0])<<8 | uint16(r.DstPort[1])
+ 
+-	bnd, ok := addrPortOf(c.LocalAddr())
++	local, ok := addrPortOf(c.LocalAddr())
+ 	if !ok {
+ 		return fmt.Errorf("udp associate: bad local addr %s", c.LocalAddr())
+ 	}
+-	if la, ok := s.udpConn.LocalAddr().(*net.UDPAddr); ok {
+-		bnd = netip.AddrPortFrom(bnd.Addr(), uint16(la.Port))
++	// A port of its own. On a shared one, associations opened together by one host can't be told
++	// apart: each could end up with the other's client, and die when the other closes.
++	conn, err := net.ListenUDP("udp", net.UDPAddrFromAddrPort(netip.AddrPortFrom(local.Addr(), 0)))
++	if err != nil {
++		return err
+ 	}
++	a.conn = conn
++	bnd, _ := addrPortOf(conn.LocalAddr())
++	go a.serve()
+ 
+ 	// register before replying, the client may send right after the reply
+ 	s.udp.add(a)

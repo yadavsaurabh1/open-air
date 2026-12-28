@@ -127,7 +127,7 @@ class _WarpProtocolPageState extends State<WarpProtocolPage> {
           Section(
             title: 'MASQUE',
             footer:
-                'Automatic tries HTTP/3 first, then HTTP/2 over TCP for networks that block UDP. '
+                'Automatic tries HTTP/3 first, then HTTP/2 over TCP for networks that block UDP or lose packets. '
                 'MASQUE has one address, so there are no locations or servers to pick.',
             children: [
               ChoiceRow<String>(

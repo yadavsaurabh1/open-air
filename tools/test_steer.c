@@ -250,6 +250,18 @@ int main(void) {
     memcpy(q, p, len);
     CHECK("flow under way is left alone", steerOut(p, len, 20, &ctx, 0) == 0 && g_nSent == 0 && !memcmp(p, q, len) && !flowOf(50005, 7000));
 
+    // EA's games: their port is never swapped, whoever it talks to, and nothing waits
+    reset();
+    int left = 1;
+    for (int i = 0; i < 3; i++) {
+        len = udp(p, ME, i == 2 ? OTHER : GAME, 3659, (uint16_t)(17500 + i), 40);
+        memcpy(q, p, len);
+        left &= steerOut(p, len, 20, &ctx, 1) == 0 && !memcmp(p, q, len) && !flowOf(3659, (uint16_t)(17500 + i));
+    }
+    CHECK("EA's port is left alone", left && g_nSent == 0);
+    len = udp(p, ME, GAME, 50010, 3659, 40);
+    CHECK("a server on that port is steered as usual", steerOut(p, len, 20, &ctx, 1) == 1);
+
     // a burst of new flows: only some get probes, the rest go on as before
     reset();
     int probed = 0;

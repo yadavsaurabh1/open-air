@@ -35,6 +35,7 @@ export 'src/system/init.dart';
 export 'src/system/system.dart';
 export 'src/update.dart' show isNewer, sweepOld, swapIn, Updater;
 export 'src/warp/account.dart' show WarpAccount;
+export 'src/warp/loss.dart' show isLossy;
 export 'src/warp/noise.dart' show noiseLabels, noisePresets;
 export 'src/warp/scanner.dart' show warpPorts, warpRanges;
 export 'src/warp/xray.dart' show colos, warpEndpoints;

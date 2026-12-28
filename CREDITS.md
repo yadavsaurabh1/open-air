@@ -13,7 +13,7 @@ OpenAir runs these programs, uses these libraries, or learned from these project
 | [hev-socks5-tunnel](https://github.com/heiher/hev-socks5-tunnel) | heiher | MIT | Turns the Android VPN into SOCKS connections |
 | [Wintun](https://www.wintun.net) | WireGuard LLC | Prebuilt binaries license | The network adapter Xray uses for system-wide WARP on Windows |
 
-These programs are downloaded or built by `tools/fetch_helpers.sh` and `tools/fetch_helpers.ps1`, then shipped unchanged next to the app. Their source and licenses are at the links above.
+These programs are downloaded or built by `tools/fetch_helpers.sh` and `tools/fetch_helpers.ps1`, then shipped next to the app. usque carries a small fix of ours ([tools/usque.patch](tools/usque.patch)); the rest are unchanged. Their source and licenses are at the links above.
 
 `openair-divert` is OpenAir's own program (source in `divert/`). On Windows it links the WinDivert library above; on Linux it uses the kernel's NFQUEUE, and on macOS it runs as a small proxy, with no other libraries.
 

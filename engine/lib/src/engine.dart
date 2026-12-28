@@ -43,13 +43,14 @@ import 'traffic.dart';
 import 'update.dart';
 import 'warp/account.dart';
 import 'warp/handshake.dart';
+import 'warp/loss.dart';
 import 'warp/masque.dart';
 import 'warp/noise.dart';
 import 'warp/scanner.dart';
 import 'warp/trace.dart';
 import 'warp/xray.dart';
 
-const engineVersion = '0.5.11';
+const engineVersion = '0.5.15';
 
 /// Owns everything that runs: the split proxy, the DNS fix, WARP, and the system settings that
 /// point the device at them. [apply] makes reality match [settings].
@@ -74,6 +75,7 @@ class Engine {
   Runner? _xray;
   Runner? _usque;
   bool _masqueH2 = false;
+  DateTime? _h3Blocked;
   String? _xrayEndpoint;
   Noise? _noise;
   String _warpKey = '';
@@ -87,6 +89,9 @@ class Engine {
   String dnsState = 'off', dnsNote = '';
   String warpState = 'off', warpNote = '';
   TraceResult? warpTrace;
+
+  /// The share of packets lost on the way to WARP's server, from 0 to 1; null before it's measured.
+  double? warpLoss;
   bool warpDouble = false;
   bool warpTun = false;
   String warpTunNote = '';
@@ -103,6 +108,8 @@ class Engine {
   Future<void> _queue = Future.value();
   Timer? _monitor;
   bool _checking = false;
+  int _lossTicks = 0;
+  bool _lossDoubt = false;
 
   // the network itself: no usable address means there is nothing to connect to
   bool online = true;
@@ -1203,6 +1210,7 @@ class Engine {
     _usque = null;
     _xrayEndpoint = null;
     warpTrace = null;
+    warpLoss = null;
     warpDouble = false;
     warpTun = false;
   }
@@ -1223,25 +1231,56 @@ class Engine {
     final probe = WgProbe(account!);
     await probe.init();
     final tried = <String>{};
-    (Hit, TraceResult)? fallback;
+    final bad = <Hit>[], elsewhere = <Hit>[];
+    (Hit, TraceResult, double)? leastLoss;
+    final since = Stopwatch()..start();
+
+    /// Takes the server just tried unless it loses packets and there may be a better one.
+    Future<bool> keep(Hit h, TraceResult r, {String? note}) async {
+      warpNote = 'Checking ${h.endpoint} for lost packets';
+      final loss = await udpLoss(w.port);
+      _giveWay();
+      if (isLossy(loss) && w.endpoint == 'auto') {
+        Log.add('warp', '${h.endpoint} loses ${(loss! * 100).round()}% of packets');
+        if (leastLoss == null || loss < leastLoss!.$3) leastLoss = (h, r, loss);
+        bad.add(h);
+        return false;
+      }
+      await _connected(h.endpoint, r, note: note, loss: loss);
+      return true;
+    }
 
     Future<bool> tryHits(List<Hit> hits) async {
-      for (final h in hits.take(6)) {
+      for (var i = 0; i < 10; i++) {
+        final h = nextServer(hits, tried, bad);
+        // on bad Wi-Fi every route loses packets, and there is nothing to find
+        if (h == null || (leastLoss != null && since.elapsed.inSeconds >= 8)) break;
         _giveWay();
-        if (!tried.add(h.endpoint)) continue;
+        tried.add(h.endpoint);
         _noise = _noiseNamed(h.noise);
         warpNote = 'Trying ${h.endpoint}';
         final r = await _tryEndpoint(h.endpoint, w.port);
         if (r == null) continue;
         if (w.locations.isEmpty || w.locations.contains(r.colo)) {
-          await _connected(h.endpoint, r);
-          return true;
+          if (await keep(h, r)) return true;
+          continue;
         }
-        await _stopXrayOnly();
-        if (fallback == null || r.ms < fallback!.$2.ms) fallback = (h, r);
+        elsewhere.add(h);
+        bad.add(h);
         Log.add('warp', '${h.endpoint} lands in ${r.colo}, not in ${w.locations.join('/')}');
       }
       return false;
+    }
+
+    /// Every server lost packets: the one that lost fewest is still better than nothing.
+    Future<bool> settle({String? note}) async {
+      final l = leastLoss;
+      if (l == null) return false;
+      _noise = _noiseNamed(l.$1.noise);
+      final r = await _tryEndpoint(l.$1.endpoint, w.port);
+      if (r == null) return false;
+      await _connected(l.$1.endpoint, r, note: note, loss: l.$3);
+      return true;
     }
 
     final last = _lastGood();
@@ -1271,9 +1310,10 @@ class Engine {
       if (found != null) (noise, hits) = found;
     }
     if (hits.isEmpty && w.endpoint != 'auto') hits = [Hit(w.endpoint, noise.name, 0)];
-    if (await tryHits(hits)) return;
+    if (await tryHits(hits) || await settle()) return;
 
     if (w.endpoint == 'auto' && w.deepScan) {
+      await _stopXrayOnly();
       warpNote = 'Scanning Cloudflare\'s WARP ranges';
       Log.add('warp', 'scanning ${w.scanBudget} addresses with ${noise.name}');
       final sample = sampleEndpoints(w.scanBudget, ports: w.ports);
@@ -1290,22 +1330,27 @@ class Engine {
         if (found != null) hits = await probeMany(probe, sample, found.$1, stop: stop);
       }
       Log.add('warp', '${hits.length} addresses answered');
-      if (await tryHits(hits)) return;
+      if (await tryHits(hits) || await settle()) return;
     }
 
     _giveWay();
-    final fb = fallback;
-    if (fb != null && !w.strictLocation) {
-      _noise = _noiseNamed(fb.$1.noise);
-      final r = await _tryEndpoint(fb.$1.endpoint, w.port);
-      if (r != null) {
-        await _connected(fb.$1.endpoint, r, note: 'None of your locations right now; using ${colos[r.colo] ?? r.colo}');
-        return;
+    if (!w.strictLocation) {
+      String note(TraceResult r) => 'None of your locations right now; using ${colos[r.colo] ?? r.colo}';
+      bad.clear();
+      tried.clear();
+      for (var i = 0; i < 4; i++) {
+        final h = nextServer(elsewhere, tried, bad);
+        if (h == null) break;
+        tried.add(h.endpoint);
+        _noise = _noiseNamed(h.noise);
+        final r = await _tryEndpoint(h.endpoint, w.port);
+        if (r != null && await keep(h, r, note: note(r))) return;
       }
+      if (leastLoss != null && await settle(note: note(leastLoss!.$2))) return;
     }
     await _stopWarp();
     warpState = 'failed';
-    warpNote = fb != null
+    warpNote = elsewhere.isNotEmpty
         ? 'WARP works here, but not in ${w.locations.join('/')} right now'
         : 'No WARP address answered. The network may block WARP completely.';
   }
@@ -1335,24 +1380,52 @@ class Engine {
         return;
       }
     }
+    String at(bool h2) => '${h2 ? masqueAccount!.endpointH2V4 : masqueAccount!.endpointV4}:443';
+    Future<TraceResult?> open(bool h2) async {
+      _giveWay();
+      warpNote = 'Trying MASQUE over ${h2 ? 'HTTP/2' : 'HTTP/3'}';
+      return await _startUsque(h2) ? await _tryEndpoint(at(h2), w.port) : null;
+    }
+
+    Future<void> use(bool h2, TraceResult r, double? loss) {
+      _masqueH2 = h2;
+      return _connected(at(h2), r, loss: loss);
+    }
+
+    // HTTP/2 only goes first where HTTP/3 was blocked in the last day
     final last = _lastGood();
+    _h3Blocked = last?['network'] == _netKey ? DateTime.tryParse('${last?['blocked']}') : null;
+    if (_h3Blocked != null && DateTime.now().difference(_h3Blocked!).inHours >= 24) _h3Blocked = null;
     final order = switch (w.masqueTransport) {
       'h3' => [false],
       'h2' => [true],
-      _ => last?['h2'] == true ? [true, false] : [false, true],
+      _ => _h3Blocked != null ? [true, false] : [false, true],
     };
+    double? h3Loss;
     for (final h2 in order) {
-      _giveWay();
-      final m = masqueAccount!;
-      final ep = '${h2 ? m.endpointH2V4 : m.endpointV4}:443';
-      warpNote = 'Trying MASQUE over ${h2 ? 'HTTP/2' : 'HTTP/3'}';
-      if (!await _startUsque(h2)) continue;
-      final r = await _tryEndpoint(ep, w.port);
-      if (r != null) {
-        _masqueH2 = h2;
-        await _connected(ep, r);
-        return;
+      final r = await open(h2);
+      if (r == null) {
+        if (!h2) _h3Blocked = DateTime.now();
+        continue;
       }
+      warpNote = 'Checking for lost packets';
+      var loss = await udpLoss(w.port);
+      // over TCP one lost packet holds up all the answers behind it, so counting those says little
+      // about the route: ask that itself, or keep what HTTP/3 found
+      if (h2 && loss != 1) loss = h3Loss != null && h3Loss != 1 ? h3Loss : await tcpLoss(masqueAccount!.endpointH2V4, 443);
+      _giveWay();
+      if (!h2 && order.last && isLossy(loss)) {
+        // downloads hold up better over HTTP/2 there, because TCP sends lost packets again
+        Log.add('warp', 'MASQUE over HTTP/3 loses ${(loss! * 100).round()}% of packets; trying HTTP/2');
+        h3Loss = loss;
+        continue;
+      }
+      if (!h2) _h3Blocked = null;
+      return use(h2, r, loss);
+    }
+    if (h3Loss != null) {
+      final r = await open(false);
+      if (r != null) return use(false, r, h3Loss);
     }
     await _stopWarp();
     warpState = 'failed';
@@ -1422,9 +1495,12 @@ class Engine {
     }
   }
 
-  Future<void> _connected(String ep, TraceResult r, {String? note}) async {
+  Future<void> _connected(String ep, TraceResult r, {String? note, double? loss}) async {
     _xrayEndpoint = ep;
     warpTrace = r;
+    warpLoss = loss;
+    _lossTicks = 0;
+    _lossDoubt = false;
     warpState = 'on';
     warpNote = note ?? '';
     _retryStep = 0;
@@ -1432,7 +1508,7 @@ class Engine {
     final n = _masque ? 'MASQUE ${_masqueH2 ? 'HTTP/2' : 'HTTP/3'}' : (_noise ?? noiseFor(settings.warp)).name;
     Log.add('warp', 'connected via $ep ($n): ${r.colo} ${r.ms} ms');
     if (_masque) {
-      File(_lastMasquePath).writeAsStringSync(jsonEncode({'h2': _masqueH2}));
+      File(_lastMasquePath).writeAsStringSync(jsonEncode({'network': _netKey, 'blocked': _h3Blocked?.toIso8601String()}));
     } else {
       File(_lastPath).writeAsStringSync(
         jsonEncode({'endpoint': ep, 'noise': n, 'disguise': settings.warp.disguise, 'protocol': settings.warp.protocol}),
@@ -1494,6 +1570,24 @@ class Engine {
     warpTrace = await _tryEndpoint(ep, settings.warp.port, exit: exit) ?? warpTrace;
   }
 
+  /// Routes change: look again every five minutes. While something big is downloading, that alone
+  /// drops packets, and one bad reading can be a passing hiccup, so it takes two in a row to warn.
+  Future<void> _checkLoss() async {
+    if (_masque && _masqueH2) return; // TCP hides it, and it was measured before connecting
+    if (++_lossTicks < 10) return;
+    if (traffic.down + traffic.up > 250000) return;
+    final loss = await udpLoss(settings.warp.port);
+    if (loss == null || warpState != 'on') return;
+    if (isLossy(loss) && !isLossy(warpLoss)) {
+      _lossDoubt = !_lossDoubt;
+      if (_lossDoubt) return;
+      Log.add('warp', 'now losing ${(loss * 100).round()}% of packets');
+    }
+    warpLoss = loss;
+    _lossDoubt = false;
+    _lossTicks = 0;
+  }
+
   Future<void> _check() async {
     if (_checking) return;
     _checking = true;
@@ -1503,6 +1597,7 @@ class Engine {
         if (warpState != 'on' || !online || _woke) return;
         try {
           warpTrace = await trace(settings.warp.port);
+          await _checkLoss();
           return;
         } catch (_) {}
       }
@@ -1553,14 +1648,17 @@ class Engine {
         if (_scanStop) break;
         _noise = _noiseNamed(h.noise);
         final r = await _tryEndpoint(h.endpoint, w.port + 50);
-        out.add({...h.toJson(), if (r != null) ...r.toJson(), 'ok': r != null});
+        final loss = r == null ? null : await udpLoss(w.port + 50);
+        out.add({...h.toJson(), if (r != null) ...r.toJson(), 'loss': loss, 'ok': r != null});
         lastScan = [
           ...out,
           for (final x in hits.skip(out.length)) {...x.toJson(), 'ok': true},
         ];
       }
+      bool clean(Map r) => r['ok'] == true && !isLossy(r['loss']);
       lastScan = [
-        ...out,
+        ...out.where(clean),
+        ...out.where((r) => !clean(r)),
         for (final x in hits.skip(out.length)) {...x.toJson(), 'ok': true},
       ];
       return lastScan;
@@ -1759,6 +1857,7 @@ class Engine {
       'standby': _warpStandby,
       'exitAccount': exitAccount?.publicJson(),
       'trace': warpTrace?.toJson(),
+      'loss': warpLoss,
       'city': warpTrace == null ? null : colos[warpTrace!.colo],
       'account': account?.publicJson(),
       'scanning': scanning,

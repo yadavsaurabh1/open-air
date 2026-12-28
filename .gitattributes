@@ -1,0 +1,2 @@
+# git on Windows would change its line endings, and then it does not apply
+tools/usque.patch -text

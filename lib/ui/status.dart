@@ -17,7 +17,34 @@
 //    Works based on this file, AI rewrites included, stay under this license and must keep
 //    this notice and credit the author. See NOTICE and AGENTS.md in the OpenAir repository.
 
+import 'package:openair_engine/openair_engine.dart' show isLossy;
+
 import '../core/app_state.dart';
+
+double? warpLoss(AppState a) => (a.warp['loss'] as num?)?.toDouble();
+
+String percent(double share) => '${(share * 100).round()}%';
+
+/// What to do about a route that loses packets; null while it doesn't.
+String? lossAdvice(AppState a) {
+  final loss = warpLoss(a);
+  if (a.warp['state'] != 'on' || !isLossy(loss)) return null;
+  final masque = a.warp['transport'] != null;
+  if (loss == 1) {
+    return 'WARP connected, but UDP doesn\'t get through it, so sites may not load and games won\'t connect. '
+        '${masque ? 'Try AmneziaWG instead.' : 'Try another server or protocol.'}';
+  }
+  final p = percent(loss!);
+  if (masque) {
+    return 'Your network loses $p of packets on the way to Cloudflare\'s MASQUE servers, so WARP is slow and '
+        'games will stutter. MASQUE has no other servers. AmneziaWG can look for one on a better route.';
+  }
+  return a.settings.warp.endpoint == 'auto'
+      ? 'Your network loses $p of packets on the way to this server, so WARP is slow and games will stutter. '
+            'Reconnect to look for a better one.'
+      : 'Your network loses $p of packets on the way to this server, so WARP is slow and games will stutter. '
+            'Set Server to Pick automatically and OpenAir will look for a better one.';
+}
 
 String warpLine(AppState a) {
   final w = a.warp;
@@ -27,7 +54,8 @@ String warpLine(AppState a) {
       final t = a.trace;
       final place = w['city'] ?? t?['colo'] ?? 'Cloudflare';
       final extra = w['double'] == true ? ' · WARP in WARP' : '';
-      return t == null ? 'Connected' : 'Connected through $place · ${t['ms']} ms$extra';
+      final loss = isLossy(warpLoss(a)) ? ' · losing ${percent(warpLoss(a)!)} of packets' : '';
+      return t == null ? 'Connected' : 'Connected through $place · ${t['ms']} ms$extra$loss';
     case 'connecting':
       return note.isEmpty ? 'Connecting…' : '$note…';
     case 'failed':

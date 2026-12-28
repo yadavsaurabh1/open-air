@@ -39,6 +39,9 @@
 #define STEER_PROBE_LEN (STUN_LEN + 8)
 #define STEER_PER_WINDOW 12
 #define STEER_WINDOW_US 2000000u
+// EA's games use this one port for everyone: EA's check of the connection, the other player and the
+// relay. It has to look the same to all of them, so it is never swapped.
+#define STEER_EA_PORT 3659
 
 static int steerTtl = 0;
 
@@ -145,6 +148,7 @@ static int steerOut(unsigned char *p, unsigned len, unsigned ihl, STEER_CTX *ctx
     uint32_t dst;
     memcpy(&dst, p + 16, 4);
     uint16_t sport = getBE16(p + ihl), dport = getBE16(p + ihl + 2);
+    if (sport == STEER_EA_PORT) return 0;
     uint64_t now = steerNow();
     SteerFlow *f = steerFind(dst, dport, sport);
     if (f && f->port < 0) {

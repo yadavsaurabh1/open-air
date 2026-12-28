@@ -114,6 +114,19 @@ Future<List<Hit>> probeMany(
   return hits;
 }
 
+String _net(Hit h) => h.endpoint.substring(0, h.endpoint.lastIndexOf('.'));
+
+/// The fastest of [hits] still worth trying. Addresses in one /24, and usually ones that answer in the
+/// same time, share a route, so after one in [bad] lost packets or came out in the wrong place, the
+/// ones like it wait or are passed over.
+Hit? nextServer(List<Hit> hits, Set<String> tried, List<Hit> bad) {
+  final left = [
+    for (final h in hits)
+      if (!tried.contains(h.endpoint) && !bad.any((b) => _net(b) == _net(h))) h,
+  ];
+  return left.where((h) => !bad.any((b) => (b.ms - h.ms).abs() <= 4)).firstOrNull ?? left.firstOrNull;
+}
+
 /// The first disguise in [order] that gets any handshake answer from [sample].
 Future<(Noise, List<Hit>)?> searchNoise(
   WgProbe probe,

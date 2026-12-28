@@ -101,6 +101,7 @@ class WarpPage extends StatelessWidget {
             'WARP is running in the background as Unblock\'s backup. '
             'Turn it on here to send everything through it instead.',
           ),
+        if (lossAdvice(a) case final advice?) Note(advice, warn: true),
         if (ws['account'] == null && !masque)
           Note('WARP needs an account. Open Account to get one; it takes a few seconds.', warn: true),
         Section(
@@ -123,6 +124,7 @@ class WarpPage extends StatelessWidget {
             if (ws['state'] == 'on' && t != null) ...[
               Row2(title: 'Data centre', trailing: Text('${colos[t['colo']] ?? t['colo']} (${t['colo']})')),
               Row2(title: 'Round trip', trailing: Text('${t['ms']} ms')),
+              if (warpLoss(a) case final loss?) Row2(title: 'Packets lost', trailing: Text(percent(loss))),
               Row2(
                 title: 'Address seen by sites',
                 trailing: SelectableText('${t['ip']}', style: mono(context)),
@@ -257,16 +259,17 @@ class WarpPage extends StatelessWidget {
                 onDone: (v) => a.change((s) => s.warp.port = (int.tryParse(v) ?? 1090).clamp(1024, 65000)),
               ),
             ),
-            Row2(
-              title: 'MTU',
-              subtitle: 'Lower it if big pages stall. 1280 is safe almost everywhere.',
-              trailing: Field(
-                value: '${w.mtu}',
-                width: 80,
-                numeric: true,
-                onDone: (v) => a.change((s) => s.warp.mtu = (int.tryParse(v) ?? 1280).clamp(1100, 1420)),
+            if (!masque)
+              Row2(
+                title: 'MTU',
+                subtitle: 'Lower it if big pages stall. 1280 is safe almost everywhere.',
+                trailing: Field(
+                  value: '${w.mtu}',
+                  width: 80,
+                  numeric: true,
+                  onDone: (v) => a.change((s) => s.warp.mtu = (int.tryParse(v) ?? 1280).clamp(1100, 1420)),
+                ),
               ),
-            ),
           ],
         ),
       ],

@@ -18,16 +18,17 @@
 #    Works based on this file, AI rewrites included, stay under this license and must keep
 #    this notice and credit the author. See NOTICE and AGENTS.md in the OpenAir repository.
 
-# Downloads Xray and usque and builds ByeDPI (and hev-socks5-tunnel for Android) for OpenAir.
+# Downloads Xray and builds usque and ByeDPI (and hev-socks5-tunnel for Android) for OpenAir.
 # Builds run this on their own when the files are missing; the engine itself is compiled by the build.
 #   tools/fetch_helpers.sh macos | linux | android
 # Desktop output goes to build/helpers/<platform>; Android output to android/app/src/main/jniLibs.
-# Needs git, curl, unzip, make and a C compiler; Android also needs ANDROID_NDK_HOME.
+# Needs git, curl, unzip, make, Go and a C compiler; Android also needs ANDROID_NDK_HOME.
 set -e
 XRAY_VERSION=v26.11.9
 BYEDPI_VERSION=v0.17.3
 HEV_VERSION=2.21.0
 USQUE_VERSION=5.0.0
+USQUE_SHA256=9296749c988b17e72bf35412dad095bf628cadebbdf804c99958c40a2be27cd8
 
 target="${1:-$(uname -s | tr '[:upper:]' '[:lower:]' | sed 's/darwin/macos/')}"
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -41,20 +42,19 @@ xray() { # <release asset> <destination>
   install -m 755 "$work/xray/xray" "$2"
 }
 
+# Built from source: 5.0.0 can't send UDP through its SOCKS port, so nothing that needs DNS loads.
+# Go back to the release's own binaries once https://github.com/Diniboy1123/usque/issues/151 is fixed.
 usque() { # <os_arch> <destination>
-  case $1 in
-    darwin_arm64) sum=839cf55b34e16ea3b5746c5a097b569f3f89302681cd1cf293e42d5928ec6fa0 ;;
-    darwin_amd64) sum=c8e9e9aafdda82d3c38a1a18032dc59d47fcd520e280e88bd9aa599e34a495a9 ;;
-    linux_amd64) sum=5a59df1db181e4bb3b8f362534c033d5a547477656c231b6bea906b01ce7be72 ;;
-    linux_arm64) sum=8139041c0eaf372c2dd5408c3be0bfee56b736d50aba4d03ef1856b135783531 ;;
-    android_arm64) sum=de7de253e0446fd74e74f6b434db12e37ccbf72384e29a763921b228b81e9e9a ;;
-  esac
-  rm -rf "$work/usque" && mkdir -p "$work/usque"
-  curl -fL --retry 3 -o "$work/usque.zip" \
-    "https://github.com/Diniboy1123/usque/releases/download/v$USQUE_VERSION/usque_${USQUE_VERSION}_$1.zip"
-  echo "$sum  $work/usque.zip" | shasum -a 256 -c - >/dev/null || { echo "usque_$1.zip checksum mismatch"; exit 1; }
-  unzip -oq "$work/usque.zip" usque -d "$work/usque"
-  install -m 755 "$work/usque/usque" "$2"
+  command -v go >/dev/null || { echo "Go is needed to build usque: https://go.dev/dl"; exit 1; }
+  src="$work/usque-$USQUE_VERSION"
+  rm -rf "$src"
+  curl -fL --retry 3 -o "$work/usque.tar.gz" "https://github.com/Diniboy1123/usque/archive/refs/tags/v$USQUE_VERSION.tar.gz"
+  echo "$USQUE_SHA256  $work/usque.tar.gz" | shasum -a 256 -c - >/dev/null || { echo "usque checksum mismatch"; exit 1; }
+  tar -xzf "$work/usque.tar.gz" -C "$work"
+  patch -d "$src" -p1 < "$root/tools/usque.patch"
+  (cd "$src" && CGO_ENABLED=0 GOOS="${1%_*}" GOARCH="${1#*_}" go build -trimpath -buildvcs=false \
+    -ldflags "-s -w -X github.com/Diniboy1123/usque/cmd.version=v$USQUE_VERSION-openair" -o "$work/usque-$1" .)
+  install -m 755 "$work/usque-$1" "$2"
 }
 
 byedpi() { # [make args...]

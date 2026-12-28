@@ -63,13 +63,13 @@ On Linux, unpack the release and run `./install.sh` from the `OpenAir` folder. I
 
 ## Building it yourself
 
-You need Flutter 3.50 or newer, plus git, curl, make and a C compiler. Android also wants whichever NDK Flutter asks for.
+You need Flutter 3.50 or newer, plus git, curl, make, Go and a C compiler. Android also wants whichever NDK Flutter asks for.
 
 ```sh
 flutter build macos      # or windows, linux, apk
 ```
 
-`openair-divert` is plain C and builds with the app. OpenAir also leans on helper programs that aren't checked in: `ciadpi` (ByeDPI), `xray`, `usque`, WinDivert and Wintun on Windows, and `hev-socks5-tunnel` on Android. The first build on each platform fetches them with `tools/fetch_helpers.sh`, or `tools/fetch_helpers.ps1` on Windows. It keeps them in `build/helpers/<platform>/` or `android/app/src/main/jniLibs/` and reuses them after that. Delete the folder if you want fresh versions.
+`openair-divert` is plain C and builds with the app. OpenAir also leans on helper programs that aren't checked in: `ciadpi` (ByeDPI), `xray`, `usque`, WinDivert and Wintun on Windows, and `hev-socks5-tunnel` on Android. The first build on each platform fetches or builds them with `tools/fetch_helpers.sh`, or `tools/fetch_helpers.ps1` on Windows. It keeps them in `build/helpers/<platform>/` or `android/app/src/main/jniLibs/` and reuses them after that. Delete the folder if you want fresh versions.
 
 Each build recompiles the engine when its code changes and packs everything into the app:
 
